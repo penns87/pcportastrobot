@@ -1,0 +1,100 @@
+From 9ba01986378745d04e2d7298d8c17667f8161731 Mon Sep 17 00:00:00 2001
+From: AstroHybrid contributors <noreply@localhost>
+Date: Tue, 15 Dec 2026 10:08:06 -0500
+Subject: [PATCH] fix(controller): a full trigger pull reads 255
+
+Astro Bot's gatcha can softlocks with a Steam Controller. The can's
+update (1.019 va 0x5ddd0ce) stores R2 as its crush amount and lets
+the claw open only once that amount is exactly 1.0 and R2 is back under
+ReleaseTriggerInputThreshold (0.3). SDL's Steam Controller driver sends
+a trigger as raw * 2 - 32768, so a full pull arrives as 32766, never
+32767, and 255 * 32766 / 32767 rounded down to 254. The can stayed in
+the closed claw and no menu could open until the game was closed.
+
+The last 2% of SDL trigger travel (32112 and up) now reads 255, as the
+end of a DualSense trigger does; the travel below it scales to 0..254.
+This also covers triggers that stop a little short of their end.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/graphics/presentation/window/window.cpp |  2 +-
+ src/libs/controller.h                       | 10 +++++++++
+ tests/ControllerSettingsTests.cpp           | 24 +++++++++++++++++++++
+ 3 files changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/src/graphics/presentation/window/window.cpp b/src/graphics/presentation/window/window.cpp
+index c6276b07..8ec6d74e 100644
+--- a/src/graphics/presentation/window/window.cpp
++++ b/src/graphics/presentation/window/window.cpp
+@@ -81,7 +81,7 @@ static bool ControllerAxisIsTrigger(int axis_id) {
+ 
+ static int ControllerAxisValueFromSdl(int axis_id, int axis_value) {
+ 	return ControllerAxisIsTrigger(axis_id)
+-	           ? Controller::controller_get_axis(0, SDL_JOYSTICK_AXIS_MAX, axis_value)
++	           ? Controller::controller_get_trigger(axis_value)
+ 	           : Controller::controller_get_axis(SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MAX,
+ 	                                             axis_value);
+ }
+diff --git a/src/libs/controller.h b/src/libs/controller.h
+index d935a90e..9db544b2 100644
+--- a/src/libs/controller.h
++++ b/src/libs/controller.h
+@@ -75,6 +75,16 @@ inline int controller_get_axis(int min, int max, int value) {
+ 	return v;
+ }
+ 
++// SDL trigger travel (0..32767) from which a trigger reads fully pressed, 255: the last 2%. A DualSense
++// always reaches 255 at its end, but SDL drivers that send a trigger as raw * 2 - 32768 (the Steam
++// Controller's) stop at 32766, and a worn trigger can stop short of its end. Astro Bot lets go of a
++// crushed gatcha can only after R2 has read exactly 255; at 254 the claw stays shut for good.
++constexpr int TRIGGER_SDL_FULL = 32112;
++
++inline int controller_get_trigger(int value) {
++	return controller_get_axis(0, TRIGGER_SDL_FULL, value);
++}
++
+ void Connect(int id);
+ void Disconnect(int id);
+ // A host pad button went down (ASTROHYBRID_PAD_PREFER in controller.cpp).
+diff --git a/tests/ControllerSettingsTests.cpp b/tests/ControllerSettingsTests.cpp
+index 3533a2e3..64e51df8 100644
+--- a/tests/ControllerSettingsTests.cpp
++++ b/tests/ControllerSettingsTests.cpp
+@@ -567,6 +567,29 @@ void TestDedicatedKeyboardOutputs() {
+ }
+ 
+ // scePadGetTriggerEffectState: the state of each trigger's effect at the trigger's travel.
++// A full trigger pull reads 255 even when SDL stops short of 32767 (Astro Bot's gatcha can).
++void TestTriggerFullTravel() {
++	// SDL's Steam Controller driver sends raw * 2 - 32768, and its gamepad mapping scales -32768..32767
++	// to 0..32767 the way SDL_GetGamepadAxis does: the highest raw value, 32767, arrives as 32766.
++	const int   joystick = 32767 * 2 - 32768;
++	const float normal   = static_cast<float>(joystick + 32768) / 65535;
++	const int   steam    = static_cast<int>(normal * 32767);
++	Check(steam == 32766, "the Steam Controller's full pull no longer arrives as 32766");
++	Check(controller_get_axis(0, 32767, steam) == 254, "the old scale reached 255 at 32766");
++	Check(controller_get_trigger(steam) == 255, "the Steam Controller's full pull did not read 255");
++	Check(controller_get_trigger(32767) == 255, "SDL's full trigger did not read 255");
++	Check(controller_get_trigger(TRIGGER_SDL_FULL) == 255, "the last 2% of travel did not read full");
++	Check(controller_get_trigger(TRIGGER_SDL_FULL - 130) < 255, "a trigger short of the last 2% read full");
++	Check(controller_get_trigger(0) == 0, "a released trigger did not read 0");
++	Check(controller_get_trigger(TRIGGER_SDL_FULL / 2) == 127, "half travel did not read half");
++	int last = 0;
++	for (int value = 0; value <= 32767; value++) {
++		const int travel = controller_get_trigger(value);
++		Check(travel >= last && travel <= 255, "trigger travel went down or past 255");
++		last = travel;
++	}
++}
++
+ void TestTriggerEffectState() {
+ 	Controller controller;
+ 	int32_t    state[2] = {-1, -1};
+@@ -817,6 +840,7 @@ int main(int argc, char** argv) {
+ 	TestVibrationLifetime();
+ 	TestMaskedTriggersAndValidation();
+ 	TestIndependentOutputsAndPadSwitch();
++	TestTriggerFullTravel();
+ 	TestTriggerEffectState();
+ 	TestMultiplayerRouting();
+ 	TestDedicatedKeyboardOutputs();
