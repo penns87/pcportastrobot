@@ -5,12 +5,14 @@ Choose the display resolution in Graphics for the size requested from the window
 | Render profile | Scene resolution | Temporal output |
 | --- | --- | --- |
 | Dynamic (game) | Varies with the game's dynamic resolution controller | Selected by the game |
-| Fixed 1920 × 1080 | 1920 × 1080 | Selected by the game |
+| Fixed 1920 × 1080 | 1920 × 1080 | 2432 × 1368 (the game's lowest tier) |
 | Fixed 4K temporal output | The displayed render scale sets the scene size | 3840 × 2160 |
 
 In the 4K profile, the render scale ranges from 50% to 100% of the output width and height. The launcher displays the resulting dimensions after rounding to a 16:9 size that fits the game's alignment. For example, 60% gives 2304 × 1296 and 67% gives 2560 × 1440.
 
 For 1:1 rendering and presentation at 4K, select the fixed 4K profile at 100%, choose the 3840 × 2160 display preset, and use the game's TAA. Check that the drawable and swapchain are also 3840 × 2160. In borderless mode the desktop must be running at 3840 × 2160 for this match.
+
+The 1080p profile keeps the game on its lowest dynamic resolution tier, which renders 1920 × 1080 in the unmodified game. It also sets the other tiers to 1920 × 1080 for any path that picks its own tier. Earlier versions only resized the tiers, so the higher tiers rendered 1920 × 1080 into a 3840 × 2160 output. Some passes size their half-resolution images from that output: in the hub, the grass and sand on the ground then showed a half-size copy of the screen, in blocks that moved with the camera.
 
 Fixed profiles create a local executable from the installed game variant. The launcher checks the render signatures before generating it and reports a launch error when the selected profile cannot be applied. Dynamic uses the original render policy.
 

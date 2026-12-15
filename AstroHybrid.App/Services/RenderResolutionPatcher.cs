@@ -8,11 +8,19 @@ namespace AstroHybrid.App.Services
 {
     internal static class RenderResolutionPatcher
     {
+        // Fixed 1080p keeps the game on its own tier 0, which renders 1920 x 1080 into a 2432 x 1368
+        // temporal output. Resizing the scene tiers alone left the higher tiers rendering 1920 x 1080
+        // into outputs of up to 3840 x 2160, and some passes size their half-resolution images from
+        // that output: in the hub, the grass and sand blend read a 960 x 540 picture as 1920 x 1080 and
+        // drew a half-size copy of the screen into the ground, in blocks that moved with the camera.
+        // The scene tiers stay resized so a path that does not go through the tier selection still
+        // renders at 1080p.
+        private static readonly Site[] Fixed1080pSites =
+            InternalSizeSites(1920, 1080).Concat(new[] { RenderTierLock(0) }).ToArray();
+
         // PR #231 identified the tier-0 switches and tables. Cover the shared case
         // for tiers 1 and 2 as well as tiers 3 and 4, while leaving the temporal
         // output and its history arrays under the game's control.
-        private static readonly Site[] Fixed1080pSites = InternalSizeSites(1920, 1080);
-
         private static Site[] InternalSizeSites(int width, int height) => new[]
         {
             new Site("return switch cases 0, 3 and 4",
@@ -33,12 +41,15 @@ namespace AstroHybrid.App.Services
 
         // Select tier 4 where the game publishes the active render tier. This keeps
         // the 4K allocations for both TAA history images and selects the 4K output.
-        private static readonly Site[] Fixed4KSites =
-        {
-            new Site("render tier selection",
-                "80B8D58A30000074108B80B093300039C80F846FFDFFFFEB0E8B83F023000039C8",
-                "80B8D58A300000EB108B80B093300039C80F846FFDFFFFEB0EB8040000009039C8")
-        };
+        private static readonly Site[] Fixed4KSites = { RenderTierLock(4) };
+
+        // Where the game publishes the active render tier, skip the debug override and load a fixed
+        // tier in place of the dynamic resolution controller's choice:
+        // je -> jmp, and mov eax, [rbx+0x23F0] -> mov eax, tier; nop.
+        private static Site RenderTierLock(int tier) => new Site("render tier selection",
+            "80B8D58A30000074108B80B093300039C80F846FFDFFFFEB0E8B83F023000039C8",
+            "80B8D58A300000EB108B80B093300039C80F846FFDFFFFEB0EB8"
+                + tier.ToString("X2", CultureInfo.InvariantCulture) + "0000009039C8");
 
         internal static string CreateFixed1080pVariant(string sourcePath) =>
             CreateVariant(sourcePath, "Fixed1080p", "Fixed 1080p", Fixed1080pSites);

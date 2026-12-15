@@ -6,8 +6,9 @@ namespace AstroHybrid.Tests
 {
     internal static class RenderResolutionFixture
     {
+        // lockedTier adds the render tier selection, and in Patched the lock on that tier.
         internal static (byte[] Original, byte[] Patched) Create(int widthTableCount = 3,
-            int patchedWidth = 1920, int patchedHeight = 1080)
+            int patchedWidth = 1920, int patchedHeight = 1080, int? lockedTier = null)
         {
             const string widthTable = "800700008009000080090000000D0000000F0000";
             const string heightTable = "3804000058050000580500005007000070080000";
@@ -44,6 +45,9 @@ namespace AstroHybrid.Tests
             for (int i = 0; i < 3; i++)
                 Add(heightTable, Array.Empty<int>(), new[] { 0, 4, 8, 12, 16 });
             Add(temporalOutput, Array.Empty<int>(), Array.Empty<int>());
+            int selector = (int)image.Position;
+            if (lockedTier != null)
+                Add(TierSelector, Array.Empty<int>(), Array.Empty<int>());
 
             byte[] original = image.ToArray();
             var patched = (byte[])original.Clone();
@@ -51,7 +55,25 @@ namespace AstroHybrid.Tests
                 Buffer.BlockCopy(BitConverter.GetBytes(patchedWidth), 0, patched, offset, sizeof(int));
             foreach (int offset in heights)
                 Buffer.BlockCopy(BitConverter.GetBytes(patchedHeight), 0, patched, offset, sizeof(int));
+            if (lockedTier is int tier)
+            {
+                var locked = Parse(LockedTierSelector(tier));
+                Buffer.BlockCopy(locked, 0, patched, selector, locked.Length);
+            }
             return (original, patched);
+        }
+
+        internal const string TierSelector = "80B8D58A30000074108B80B093300039C80F846FFDFFFFEB0E8B83F023000039C8";
+
+        internal static string LockedTierSelector(int tier) =>
+            "80B8D58A300000EB108B80B093300039C80F846FFDFFFFEB0EB8" + tier.ToString("X2") + "0000009039C8";
+
+        internal static byte[] Parse(string hex)
+        {
+            var bytes = new byte[hex.Length / 2];
+            for (int i = 0; i < bytes.Length; i++)
+                bytes[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
+            return bytes;
         }
     }
 }
