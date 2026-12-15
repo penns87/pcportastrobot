@@ -13,6 +13,11 @@ puck (USB IDs `28de:1302` to `28de:1305`). The first Steam Controller (2015) is 
 
 It has no adaptive triggers, controller speaker or light bar.
 
+The last 2% of a trigger's travel counts as pressed all the way, as the end of a DualSense trigger does.
+The controller's full pull reaches the game one step short of full otherwise, and the soda can from the
+Gatcha Lab then stayed in the closed claw after you crushed it: no menu opened until you closed the game.
+Pull the right trigger all the way to crush the can, then let go to drop it.
+
 ## Setup
 
 1. Turn the controller on before or during the game.
