@@ -101,7 +101,7 @@ namespace AstroHybrid.App.Models
     public class ControllerInfo
     {
         public string Name { get; set; } = "";
-        public string Type { get; set; } = ""; // "DualSense", "Xbox", "Switch", "Generic"
+        public string Type { get; set; } = ""; // "DualSense", "Steam Controller", "Switch Pro", "Xbox", "Generic"
         public string InstanceId { get; set; } = "";
         public bool HasMotionSensors { get; set; } = false;
         public bool HasHaptics { get; set; } = false;

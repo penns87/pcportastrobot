@@ -38,8 +38,8 @@ static class AstroBotLauncher
     static readonly string[] FrameGenLabels = { "Off (default)", "Auto - reach the target (recommended)", "Fixed 2x", "Fixed 3x", "Fixed 4x" };
     static readonly string[] TargetLabels = { "No lock - game as fast as it can", "50 FPS on screen", "60 FPS on screen (recommended)", "90 FPS on screen", "120 FPS on screen", "144 FPS on screen", "165 FPS on screen" };
     static readonly int[] TargetValues = { 0, 50, 60, 90, 120, 144, 165 };
-    static readonly string[] PadLabels = { "Auto - the controller you press (recommended)", "PlayStation (DualSense, DualShock 4)", "Xbox", "Switch Pro (and compatible pads)", "Other / generic" };
-    static readonly string[] PadValues = { "auto", "ps", "xbox", "switch", "generic" };
+    static readonly string[] PadLabels = { "Auto - the controller you press (recommended)", "PlayStation (DualSense, DualShock 4)", "Xbox", "Switch Pro (and compatible pads)", "Other / generic", "Steam Controller (second generation)" };
+    static readonly string[] PadValues = { "auto", "ps", "xbox", "switch", "generic", "steam" };
     static readonly string[] RumbleLabels = { "Off", "Almost off (5%)", "Minimal (10%)", "Very light (20%)", "Light (40%)", "Medium (70%, recommended)", "Full (100%)", "Strong (150%)", "Custom..." };
     // Percent behind every label; -1 is "Custom", which uses the number box below the list (issue #36).
     static readonly int[] RumblePresets = { 0, 5, 10, 20, 40, 70, 100, 150, -1 };

@@ -45,7 +45,7 @@ Command line: `AstroHybrid.exe --setup "<dump folder, .zar, .pkg or image>"` run
 - **GPU:** Vulkan 1.3 GPU, RTX 4060 Ti / 5060 or equivalent AMD GPU (with DLSS / FSR Quality or Balanced for 1440p)
 - **RAM:** 32 GB recommended
 
-**Controllers:** DualSense (HD haptics, controller speaker, light bar, adaptive triggers, motion sensors), DualShock 4, Xbox, Switch Pro and compatible pads, and generic pads (whichever pad you press becomes Player 1).
+**Controllers:** DualSense (HD haptics, controller speaker, light bar, adaptive triggers, motion sensors), DualShock 4, Steam Controller (second generation), Xbox, Switch Pro and compatible pads, and generic pads (whichever pad you press becomes Player 1).
 
 ## Screenshots
 
@@ -77,6 +77,7 @@ Command line: `AstroHybrid.exe --setup "<dump folder, .zar, .pkg or image>"` run
 - **Local Trophies:** A Trophies page lists the game's trophies with your progress and shows an in-game notification for each new one, no PSN account or key needed ([details](Docs/TROPHIES.md)).
 - **Full Controller Support:**
   - **DualSense:** HD haptics, controller speaker, adaptive triggers (adjustable strength), light bar, and gyro/accelerometer motion.
+  - **Steam Controller (second generation):** Motion sensors, vibration and both touchpads, over USB, Bluetooth or the wireless puck ([details](Docs/STEAM_CONTROLLER.md)).
   - **DualShock 4, Xbox, Switch Pro & Generic Pads:** Full support with customizable vibration strength, Switch gyro calibration, and right-stick tilt/motion controls.
   - **Controller Prompts:** Controller page → Preferred Controller → Controller Prompts switches the in-game button icons and Accessibility button text (31 languages) between PlayStation (default) and Xbox. The choice is independent of the pad you use and is applied on the next start: the launcher writes the patched files to `mods/`, so the dump and your own mods are left untouched. Verified with PPSA21564 01.007.000 and PPSA21567 01.019.000 (face buttons, L1/L2/R1/R2, discovery prompts, and Accessibility button text); the D-pad, touch pad, microphone icons, and pre-rendered tutorial videos are unchanged.
 

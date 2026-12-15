@@ -1,0 +1,1049 @@
+From af4d6330fdeb805d36c9fd8c2c15d63e9fd0f8d6 Mon Sep 17 00:00:00 2001
+From: AstroHybrid contributors <noreply@localhost>
+Date: Mon, 14 Dec 2026 17:15:05 -0500
+Subject: [PATCH] feat(controller): support Valve's second Steam Controller
+
+SDL already reads the sticks, buttons, gyroscope, accelerometer, touchpads and rumble of the
+controller (28de:1302-1305). Four things kept it from working like a DualSense:
+
+- Steam's desktop layout also turns it into a keyboard and mouse: B paused the game, Y jumped and
+  the right trigger punched. Those injected copies are dropped while it is player 1. Windows tells
+  them from a real keyboard and mouse, which keep working. ASTROHYBRID_STEAM_PAD_KEYS=1 keeps them.
+- A game started by Steam only sees Steam's virtual pad, which has no motion sensors. The controller
+  is taken off SDL's ignore list and plays instead of that copy. ASTROHYBRID_STEAM_INPUT=1 undoes it.
+- Only the left touchpad reached the game. The two pads are now the left and right half of the
+  DualSense touchpad, and a click on either presses its button.
+- SDL turns the motion sensors on once, and any program can turn them off for all of them, as Steam
+  does when it takes its settings back. The game then saw a pad at rest while every button worked.
+  They are turned on again when readings stop, and the log names stops and the strongest shakes.
+
+ASTROHYBRID_PAD_PREFER=steam prefers it as player 1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                              |  10 +
+ src/graphics/presentation/window/window.cpp |  21 +-
+ src/hybrid/kytyGpuBridge.cpp                |  12 +
+ src/libs/controller.cpp                     |  96 ++++++-
+ src/libs/controller.h                       |  12 +
+ src/libs/steamPad.h                         | 264 ++++++++++++++++++++
+ src/libs/steamPadInput.cpp                  |  44 ++++
+ tests/ControllerSettingsTests.cpp           |  95 ++++++-
+ tests/SteamPadTests.cpp                     | 174 +++++++++++++
+ 9 files changed, 717 insertions(+), 11 deletions(-)
+ create mode 100644 src/libs/steamPad.h
+ create mode 100644 src/libs/steamPadInput.cpp
+ create mode 100644 tests/SteamPadTests.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6b431beb..bea030b3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -986,6 +986,10 @@ add_executable(controller_settings_tests EXCLUDE_FROM_ALL
+ target_link_libraries(controller_settings_tests common fmt::fmt SDL3::SDL3-static)
+ target_include_directories(controller_settings_tests PRIVATE ${inc_headers})
+ 
++add_executable(steam_pad_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/SteamPadTests.cpp")
++target_link_libraries(steam_pad_tests SDL3::SDL3-static)
++target_include_directories(steam_pad_tests PRIVATE ${inc_headers})
++
+ add_executable(host_input_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HostInputTests.cpp")
+ target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static)
+ target_include_directories(host_input_tests PRIVATE ${inc_headers})
+@@ -1438,6 +1442,11 @@ if(BUILD_TESTING)
+     set_tests_properties(controller_auto_switch PROPERTIES ENVIRONMENT "ASTROHYBRID_PAD_PREFER=auto" TIMEOUT 30)
+     add_test(NAME controller_prefer_family COMMAND $<TARGET_FILE:controller_settings_tests> --prefer)
+     set_tests_properties(controller_prefer_family PROPERTIES ENVIRONMENT "ASTROHYBRID_PAD_PREFER=ps5" TIMEOUT 30)
++    add_test(NAME controller_steam_auto COMMAND $<TARGET_FILE:controller_settings_tests> --steam-auto)
++    set_tests_properties(controller_steam_auto PROPERTIES ENVIRONMENT "ASTROHYBRID_PAD_PREFER=auto" TIMEOUT 30)
++    add_test(NAME controller_steam_prefer COMMAND $<TARGET_FILE:controller_settings_tests> --steam-prefer)
++    set_tests_properties(controller_steam_prefer PROPERTIES ENVIRONMENT "ASTROHYBRID_PAD_PREFER=steam" TIMEOUT 30)
++	add_test(NAME steam_pad COMMAND $<TARGET_FILE:steam_pad_tests>)
+ 	add_test(NAME host_input COMMAND $<TARGET_FILE:host_input_tests>)
+ 	add_test(NAME save_data_memory COMMAND $<TARGET_FILE:save_data_memory_tests>)
+ 	add_test(NAME png_enc COMMAND $<TARGET_FILE:png_enc_tests>)
+@@ -2580,6 +2589,7 @@ if(BUILD_TESTING)
+ 		unresolved_import_log_tests
+ 		pad_haptics_tests
+ 		controller_settings_tests
++		steam_pad_tests
+ 		host_input_tests
+ 		save_data_memory_tests
+ 		png_enc_tests
+diff --git a/src/graphics/presentation/window/window.cpp b/src/graphics/presentation/window/window.cpp
+index 974598ce..c6276b07 100644
+--- a/src/graphics/presentation/window/window.cpp
++++ b/src/graphics/presentation/window/window.cpp
+@@ -27,6 +27,7 @@
+ #include "loader/systemContent.h"
+ 
+ #include <SDL3/SDL.h>
++#include <algorithm>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -680,6 +681,9 @@ static void SyncMenuCapture(double time_s) {
+ void WindowContext::ProcessEvent(double time_s) {
+ 	auto& game  = loop;
+ 	auto* event = &game.event;
++	if (Controller::FilterSteamPadEvent(*event)) {
++		return;
++	}
+ 	const bool menu_handled = astro::cheats::menu::ProcessEvent(*event);
+ 	if (astro::cheats::menu::TakeFullscreenRequest()) ToggleDesktopFullscreen();
+ 	SyncMenuCapture(time_s);
+@@ -986,6 +990,7 @@ void WindowContext::Run() {
+ 	constexpr uint64_t title_interval_ms = 1000;
+ 	auto               title_time        = SDL_GetTicks();
+ 	auto               title_frames      = loop.presented_frames.load(std::memory_order_relaxed);
++	bool               watch_motion      = false;
+ 
+ 	while (!loop.need_exit) {
+ 		SyncMenuCapture(timer.GetTimeS());
+@@ -1009,14 +1014,18 @@ void WindowContext::Run() {
+ 			title_time   = now;
+ 			title_frames = frames;
+ 		}
+-		const auto wait_ms = static_cast<int>(title_interval_ms - (now - title_time));
+-		if (!HostInputWaitEvent(&loop.event, wait_ms)) {
+-			continue;
++		auto wait_ms = static_cast<int>(title_interval_ms - (now - title_time));
++		if (watch_motion) {
++			wait_ms = std::min(wait_ms, 250);
+ 		}
+-		ProcessEvent(timer.GetTimeS());
+-		for (int drained = 0; drained < 1024 && !loop.need_exit && HostInputDrainEvent(&loop.event); ++drained) {
++		if (HostInputWaitEvent(&loop.event, wait_ms)) {
+ 			ProcessEvent(timer.GetTimeS());
++			for (int drained = 0; drained < 1024 && !loop.need_exit && HostInputDrainEvent(&loop.event); ++drained) {
++				ProcessEvent(timer.GetTimeS());
++			}
+ 		}
++		// After the events: readings that waited out a long stall are in by now.
++		watch_motion = Controller::KeepSteamMotion(SDL_GetKeyboardFocus() != nullptr);
+ 	}
+ }
+ 
+@@ -1041,9 +1050,11 @@ static void WindowCreate(WindowContext& context) {
+ 	// the initial ADDED event to attach it to the input router and enable its real sensors.
+ 	SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1", SDL_HINT_DEFAULT);
+ 	SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1", SDL_HINT_DEFAULT);
++	Controller::AllowSteamControllers();
+ 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+ 		EXIT("%s\n", SDL_GetError());
+ 	}
++	Controller::WatchHardwareInput();
+ 	int connected_count = 0;
+ 	if (auto* ids = SDL_GetGamepads(&connected_count)) {
+ 		for (int i = 0; i < connected_count; ++i) {
+diff --git a/src/hybrid/kytyGpuBridge.cpp b/src/hybrid/kytyGpuBridge.cpp
+index 7f1706f6..e70d8943 100644
+--- a/src/hybrid/kytyGpuBridge.cpp
++++ b/src/hybrid/kytyGpuBridge.cpp
+@@ -47,6 +47,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
++#include <cmath>
+ #include <condition_variable>
+ #include <cstdarg>
+ #include <cstdio>
+@@ -300,6 +301,7 @@ void Relay() {
+ 	const char* motion_env = std::getenv("ASTROHYBRID_PAD_MOTION");
+ 	const bool  motion     = motion_env != nullptr && motion_env[0] == '1' && g_host.publish_pad_motion != nullptr;
+ 	bool        motion_seen = false;
++	float       shake_step  = 1.5f; // in g; a pad at rest reads 1
+ 	// A pad without a gyroscope (Kyty's emulated tilt: View/Back, then the right stick) reports its
+ 	// tilt as an orientation and accelerometer only, with angular velocity at rest; the host's pad
+ 	// library turns angular velocity into orientation, so the rate is derived here from the change
+@@ -368,6 +370,15 @@ void Relay() {
+ 					    sensors.acceleration[0], sensors.acceleration[1], sensors.acceleration[2],
+ 					    sensors.angular_velocity[0], sensors.angular_velocity[1], sensors.angular_velocity[2]);
+ 				}
++				// The strongest shake so far, one line for each half g.
++				const float shake = std::sqrt(data.acceleration_x * data.acceleration_x + data.acceleration_y * data.acceleration_y +
++				                              data.acceleration_z * data.acceleration_z);
++				if (shake >= shake_step) {
++					shake_step = std::floor(shake * 2.0f) * 0.5f + 0.5f;
++					Log(0, "input relay: shake of %.1f g, accel %.2f %.2f %.2f m/s^2, gyro %.3f %.3f %.3f rad/s", shake,
++					    sensors.acceleration[0], sensors.acceleration[1], sensors.acceleration[2],
++					    sensors.angular_velocity[0], sensors.angular_velocity[1], sensors.angular_velocity[2]);
++				}
+ 				g_host.publish_pad_motion(g_host.user, 0, &sensors);
+ 			}
+ 			g_host.publish_pad(g_host.user, 0, &state);
+@@ -978,6 +989,7 @@ static int ResolvePadAudioController(bool prefer_ps5) {
+ 		SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+ 		SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
+ 		SDL_SetHint(SDL_HINT_JOYSTICK_ENHANCED_REPORTS, "1");
++		Libs::Controller::AllowSteamControllers();
+ 		(void)SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+ 	}
+ 	SDL_UpdateGamepads();
+diff --git a/src/libs/controller.cpp b/src/libs/controller.cpp
+index c889a495..e137448f 100644
+--- a/src/libs/controller.cpp
++++ b/src/libs/controller.cpp
+@@ -14,6 +14,7 @@
+ #include "libs/gyroBias.h"
+ #include "libs/libs.h"
+ #include "libs/padData.h"
++#include "libs/steamPad.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -206,6 +207,8 @@ static std::array<std::unique_ptr<GameController>, Config::MAX_PLAYERS> g_player
+ // Maps host gamepads to players; the keyboard follows the configured keyboard player.
+ static Common::Mutex g_router_mutex;
+ static std::vector<std::pair<int, int>> g_pad_players;
++static SteamPads                        g_steam_pads;   // guarded by g_router_mutex
++static SteamMotionWatch                 g_steam_motion; // guarded by g_router_mutex
+ 
+ static uint32_t g_keyboard_player = 0;
+ 
+@@ -1332,12 +1335,16 @@ static void RefreshPlayers() {
+ 
+ // ASTROHYBRID_PAD_PREFER (default unset: the first pad connected stays player 1, the only player
+ // the relay sends to the game): which pad plays. "auto": the pad last connected or pressed takes
+-// player 1; "ps", "xbox", "switch" or "generic": a pad of that family takes player 1 whenever one is
+-// connected, any other pad only while none is. Pads connected are logged to stderr, and a pad that
+-// is not a DualSense gives a short buzz when it takes player 1.
+-enum class PadFamily { PlayStation, Xbox, Switch, Generic };
++// player 1; "ps", "xbox", "switch", "steam" or "generic": a pad of that family takes player 1 whenever
++// one is connected, any other pad only while none is. Pads connected are logged to stderr, and a pad
++// that is not a DualSense gives a short buzz when it takes player 1.
++enum class PadFamily { PlayStation, Xbox, Switch, Generic, Steam };
+ 
++// Caller holds g_router_mutex.
+ static PadFamily FamilyOf(int id) {
++	if (g_steam_pads.IsController(id)) {
++		return PadFamily::Steam;
++	}
+ 	switch (SDL_GetGamepadTypeForID(static_cast<SDL_JoystickID>(id))) {
+ 		case SDL_GAMEPAD_TYPE_PS3:
+ 		case SDL_GAMEPAD_TYPE_PS4:
+@@ -1372,6 +1379,9 @@ static int PadPreference() {
+ 		if (v == "generic") {
+ 			return 1 + static_cast<int>(PadFamily::Generic);
+ 		}
++		if (v == "steam") {
++			return 1 + static_cast<int>(PadFamily::Steam);
++		}
+ 		return 0;
+ 	}();
+ 	return mode;
+@@ -1382,6 +1392,7 @@ static const char* FamilyName(PadFamily family) {
+ 		case PadFamily::PlayStation: return "PlayStation";
+ 		case PadFamily::Xbox: return "Xbox";
+ 		case PadFamily::Switch: return "Switch";
++		case PadFamily::Steam: return "Steam Controller";
+ 		default: return "generic";
+ 	}
+ }
+@@ -1402,6 +1413,13 @@ static void LogPad(int id) {
+ 	std::fflush(stderr);
+ }
+ 
++// Caller holds g_router_mutex. -1 without a pad.
++static int PlayerOnePad() {
++	const auto owner = std::find_if(g_pad_players.begin(), g_pad_players.end(),
++	                                [](const auto& pad) { return pad.second == 0; });
++	return owner != g_pad_players.end() ? owner->first : -1;
++}
++
+ // Caller holds g_router_mutex.
+ static bool MakePlayerOne(int id) {
+ 	if (g_keyboard_player == 1) {
+@@ -1446,6 +1464,10 @@ static void FollowPad(int id, bool connected) {
+ 	if (mode < 0 || id == HOST_INPUT_CONTROLLER_ID) {
+ 		return;
+ 	}
++	// Steam's virtual pad repeats every press of the Steam Controller, without its motion sensors.
++	if (mode == 0 && g_steam_pads.IsVirtual(id) && g_steam_pads.Any()) {
++		return;
++	}
+ 	const uint64_t now_ms = SDL_GetTicks();
+ 	const auto     owner  = std::find_if(g_pad_players.begin(), g_pad_players.end(),
+ 	                                     [](const auto& pad) { return pad.second == 0; });
+@@ -1492,19 +1514,76 @@ void Connect(int id) {
+ 		return;
+ 	}
+ 	g_pad_players.emplace_back(id, -1);
++	g_steam_pads.Add(id, SDL_GetGamepadVendorForID(static_cast<SDL_JoystickID>(id)),
++	                 SDL_GetGamepadProductForID(static_cast<SDL_JoystickID>(id)));
+ 	RefreshPlayers();
+ 	if (PadPreference() >= 0) {
+ 		LogPad(id);
+ 		FollowPad(id, true);
++	} else if (g_steam_pads.IsController(id) && g_steam_pads.IsVirtual(PlayerOnePad())) {
++		// Without a preference the first pad stays player 1, but not Steam's copy of this one.
++		(void)MakePlayerOne(id);
+ 	}
+ }
+ 
+ void Disconnect(int id) {
+ 	Common::LockGuard lock(g_router_mutex);
+ 	std::erase_if(g_pad_players, [id](const auto& pad) { return pad.first == id; });
++	g_steam_pads.Remove(id);
+ 	RefreshPlayers();
+ }
+ 
++// Steam lists the pads it handles in SDL_GAMECONTROLLER_IGNORE_DEVICES for the games it starts, which
++// leaves only its virtual pad without motion sensors. ASTROHYBRID_STEAM_INPUT=1 keeps it that way.
++void AllowSteamControllers() {
++	const char* steam_input = std::getenv("ASTROHYBRID_STEAM_INPUT");
++	const char* ignored     = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
++	if (ignored == nullptr || (steam_input != nullptr && std::strcmp(steam_input, "1") == 0)) {
++		return;
++	}
++	const std::string current(ignored);
++	const std::string list = WithoutSteamControllers(current);
++	if (list != current) {
++		SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, list.c_str(), SDL_HINT_OVERRIDE);
++		std::fprintf(stderr, "[astrohybrid 0] Steam hides its Steam Controller; reading it directly for motion\n");
++	}
++}
++
++bool FilterSteamPadEvent(SDL_Event& event) {
++	if (!SteamPads::Handles(event.type)) {
++		return false;
++	}
++	// ASTROHYBRID_STEAM_PAD_KEYS=1: keys and clicks reach the game next to a Steam Controller.
++	static const bool keep_keys = [] {
++		const char* value = std::getenv("ASTROHYBRID_STEAM_PAD_KEYS");
++		return value != nullptr && std::strcmp(value, "1") == 0;
++	}();
++	Common::LockGuard lock(g_router_mutex);
++	return g_steam_pads.Filter(event, !keep_keys && g_steam_pads.IsController(PlayerOnePad()));
++}
++
++bool KeepSteamMotion(bool window_focused) {
++	Common::LockGuard lock(g_router_mutex);
++	const int id = PlayerOnePad();
++	// SDL delivers no readings to a window in the background.
++	if (!window_focused || !g_steam_pads.IsController(id) || !PadMotionEnabled()) {
++		g_steam_motion.Reset();
++		return false;
++	}
++	if (g_steam_motion.Due(id, SDL_GetTicks())) {
++		if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
++			(void)SDL_SendGamepadEffect(pad, STEAM_MOTION_ON.data(), static_cast<int>(STEAM_MOTION_ON.size()));
++		}
++		static int logged = 0;
++		if (logged < 10) {
++			logged++;
++			std::fprintf(stderr, "[astrohybrid 0] controller %d: motion readings stopped, turning the sensors on again\n", id);
++			std::fflush(stderr);
++		}
++	}
++	return true;
++}
++
+ void CycleKeyboardPlayer() {
+ 	Common::LockGuard lock(g_router_mutex);
+ 	g_keyboard_player = (g_keyboard_player + 1) % (Config::MAX_PLAYERS + 1);
+@@ -1546,6 +1625,15 @@ void SetTouchPad(int id, int finger, bool down, float x, float y) {
+ 
+ void SetSensor(int id, Sensor sensor, const float* data, uint64_t time_us) {
+ 	Common::LockGuard lock(g_router_mutex);
++	if (g_steam_pads.IsController(id) && id == PlayerOnePad()) {
++		static int logged = 0;
++		if (const auto missing = g_steam_motion.Reading(id, SDL_GetTicks()); missing != 0 && logged < 10) {
++			logged++;
++			std::fprintf(stderr, "[astrohybrid 0] controller %d: motion readings are back after %llu ms\n", id,
++			             static_cast<unsigned long long>(missing));
++			std::fflush(stderr);
++		}
++	}
+ 	if (auto* player = PlayerForDevice(id)) {
+ 		player->Motion(id, sensor, data, time_us);
+ 	}
+diff --git a/src/libs/controller.h b/src/libs/controller.h
+index 46f69704..d935a90e 100644
+--- a/src/libs/controller.h
++++ b/src/libs/controller.h
+@@ -3,6 +3,9 @@
+ 
+ #include "common/abi.h"
+ #include "common/common.h"
++
++union SDL_Event;
++
+ namespace Libs::Controller {
+ 
+ void Initialize();
+@@ -76,6 +79,15 @@ void Connect(int id);
+ void Disconnect(int id);
+ // A host pad button went down (ASTROHYBRID_PAD_PREFER in controller.cpp).
+ void PadPressed(int id);
++// Before SDL opens gamepads: a Steam Controller stays visible to the game when Steam starts it.
++void AllowSteamControllers();
++// After SDL starts video: marks real key and mouse presses for FilterSteamPadEvent (Windows).
++void WatchHardwareInput();
++// Adapts a window event to a connected Steam Controller (libs/steamPad.h); true: drop the event.
++bool FilterSteamPadEvent(SDL_Event& event);
++// Turns a Steam Controller's motion sensors on again when another program turned them off. Call after
++// handling events; true: a Steam Controller plays, so call again within a quarter of a second.
++bool KeepSteamMotion(bool window_focused);
+ // Moves the keyboard to the next player (shared with player 1, then 1-4) while the game runs.
+ void CycleKeyboardPlayer();
+ void SetButton(int id, uint32_t button, bool down);
+diff --git a/src/libs/steamPad.h b/src/libs/steamPad.h
+new file mode 100644
+index 00000000..eeb55e8c
+--- /dev/null
++++ b/src/libs/steamPad.h
+@@ -0,0 +1,264 @@
++#ifndef EMULATOR_INCLUDE_EMULATOR_STEAM_PAD_H_
++#define EMULATOR_INCLUDE_EMULATOR_STEAM_PAD_H_
++
++#include <SDL3/SDL.h>
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstdlib>
++#include <string>
++#include <string_view>
++#include <vector>
++
++namespace Libs::Controller {
++
++constexpr uint16_t VALVE_VENDOR_ID = 0x28de;
++
++// Valve's second Steam Controller: USB cable (1302), Bluetooth (1303), wireless puck (1304, 1305).
++// SDL reads its sticks, buttons, gyroscope, accelerometer, both touchpads and rumble.
++constexpr bool IsSteamController(uint16_t vendor, uint16_t product) {
++	return vendor == VALVE_VENDOR_ID && product >= 0x1302 && product <= 0x1305;
++}
++
++// The Xbox-style pad Steam Input shows to games it starts. It has no motion sensors.
++constexpr bool IsSteamVirtualPad(uint16_t vendor, uint16_t product) {
++	return vendor == VALVE_VENDOR_ID && product == 0x11ff;
++}
++
++// The keys of Steam's built-in desktop layouts (Steam\controller_base\desktop_*.vdf).
++constexpr bool IsSteamDesktopKey(SDL_Keycode key) {
++	switch (key) {
++		case SDLK_RETURN:
++		case SDLK_KP_ENTER:
++		case SDLK_ESCAPE:
++		case SDLK_SPACE:
++		case SDLK_TAB:
++		case SDLK_UP:
++		case SDLK_DOWN:
++		case SDLK_LEFT:
++		case SDLK_RIGHT:
++		case SDLK_PAGEUP:
++		case SDLK_PAGEDOWN:
++		case SDLK_LSHIFT:
++		case SDLK_LCTRL:
++		case SDLK_LALT:
++		case SDLK_LGUI: return true;
++		default: return false;
++	}
++}
++
++// In the "reserved" field of a key or mouse button press: it came from a real keyboard or mouse
++// (libs/steamPadInput.cpp). Only Windows tells; elsewhere no press carries it.
++constexpr Uint32 HARDWARE_INPUT = 0x50414453;
++
++// An SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES list ("0x28de/0x1304,0x054c/0x0ce6") without the Steam
++// Controllers. Every other entry stays as it is.
++inline std::string WithoutSteamControllers(std::string_view list) {
++	std::string result;
++	while (!list.empty()) {
++		const auto        comma = list.find(',');
++		const std::string entry(list.substr(0, comma));
++		list = comma == std::string_view::npos ? std::string_view {} : list.substr(comma + 1);
++
++		char*      end     = nullptr;
++		const auto vendor  = std::strtoul(entry.c_str(), &end, 16);
++		const auto product = *end == '/' ? std::strtoul(end + 1, nullptr, 16) : 0ul;
++		if (vendor <= 0xffff && product <= 0xffff &&
++		    IsSteamController(static_cast<uint16_t>(vendor), static_cast<uint16_t>(product))) {
++			continue;
++		}
++		if (!result.empty()) {
++			result += ',';
++		}
++		result += entry;
++	}
++	return result;
++}
++
++// The report SDL's driver starts the motion sensors with (SDL_hidapi_steam_triton.c): setting 48, the
++// sensor mode, to raw accelerometer and gyroscope. SDL_SendGamepadEffect passes it on unchanged.
++constexpr std::array<Uint8, 64> STEAM_MOTION_ON {0x01, 0x87, 0x03, 48, 0x18, 0x00};
++
++// SDL turns the motion sensors on once, but any program can turn them off again for all of them, and
++// Steam does when it takes its settings back: buttons keep working, the game sees a pad at rest. This
++// tells when the readings, normally 250 a second, have stopped. Sending "on" to running sensors is
++// harmless; "off" then "on" is not, the controller may miss the second.
++class SteamMotionWatch {
++public:
++	static constexpr uint64_t STOPPED_MS = 250;
++	static constexpr uint64_t RETRY_MS   = 500;
++
++	// Nobody expects readings now: no Steam Controller plays, or the window is in the background.
++	void Reset() { m_id = -1; }
++
++	// A reading of this pad. Returns how long they had been missing if Due() noticed, otherwise 0.
++	uint64_t Reading(int id, uint64_t now_ms) {
++		const uint64_t missing = id == m_id && m_asked ? now_ms - m_last_ms : 0;
++		Start(id, now_ms);
++		return missing;
++	}
++
++	// True when it is time to turn the sensors of this pad on (again).
++	bool Due(int id, uint64_t now_ms) {
++		if (id != m_id) {
++			Start(id, now_ms);
++			return false;
++		}
++		if (now_ms - m_last_ms < STOPPED_MS || (m_asked && now_ms - m_asked_ms < RETRY_MS)) {
++			return false;
++		}
++		m_asked    = true;
++		m_asked_ms = now_ms;
++		return true;
++	}
++
++private:
++	void Start(int id, uint64_t now_ms) {
++		m_id      = id;
++		m_last_ms = now_ms;
++		m_asked   = false;
++	}
++
++	int      m_id       = -1;
++	uint64_t m_last_ms  = 0;
++	uint64_t m_asked_ms = 0;
++	bool     m_asked    = false;
++};
++
++// Adapts the events of a Steam Controller to what the game expects from a DualSense:
++//
++// - Two square touchpads become the two halves of the DualSense's wide one, a finger each, and a
++//   click on either is the touchpad button. SDL calls the left click "touchpad", the right "misc2".
++// - While Steam runs, its desktop layout also turns this controller into a keyboard and mouse for any
++//   window that is not a Steam game: B sends Escape (the game pauses), Y sends Space (Astro jumps)
++//   and the right trigger clicks the left mouse button (a punch). SDL already delivers the real
++//   buttons, so those copies are dropped while a Steam Controller is player 1. A real keyboard and
++//   mouse keep working on Windows; elsewhere they cannot be told apart and lose these keys too.
++class SteamPads {
++public:
++	void Add(int id, uint16_t vendor, uint16_t product) {
++		Remove(id);
++		if (IsSteamController(vendor, product)) {
++			m_pads.push_back({id});
++		} else if (IsSteamVirtualPad(vendor, product)) {
++			m_virtual_pads.push_back(id);
++		}
++	}
++
++	void Remove(int id) {
++		std::erase_if(m_pads, [id](const Pad& pad) { return pad.id == id; });
++		std::erase(m_virtual_pads, id);
++	}
++
++	[[nodiscard]] bool Any() const { return !m_pads.empty(); }
++	[[nodiscard]] bool IsController(int id) const {
++		return std::any_of(m_pads.begin(), m_pads.end(), [id](const Pad& pad) { return pad.id == id; });
++	}
++	[[nodiscard]] bool IsVirtual(int id) const { return Contains(m_virtual_pads, id); }
++
++	// The event types Filter() looks at; motion sensors alone send 500 others a second.
++	static constexpr bool Handles(uint32_t type) {
++		switch (type) {
++			case SDL_EVENT_KEY_DOWN:
++			case SDL_EVENT_KEY_UP:
++			case SDL_EVENT_MOUSE_BUTTON_DOWN:
++			case SDL_EVENT_MOUSE_BUTTON_UP:
++			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
++			case SDL_EVENT_GAMEPAD_BUTTON_UP:
++			case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
++			case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
++			case SDL_EVENT_GAMEPAD_TOUCHPAD_UP: return true;
++			default: return false;
++		}
++	}
++
++	// Rewrites a Steam Controller's touchpad events in place. Returns true for an event to drop.
++	// drop_desktop_keys: a Steam Controller is player 1, so Steam's key and mouse copies are unwanted.
++	bool Filter(SDL_Event& event, bool drop_desktop_keys) {
++		switch (event.type) {
++			case SDL_EVENT_KEY_DOWN: {
++				const bool drop = drop_desktop_keys && IsSteamDesktopKey(event.key.key) &&
++				                  event.key.reserved != HARDWARE_INPUT;
++				// A repeat is not a press: a key held since before the pad took over still needs its release.
++				return event.key.repeat ? drop || Contains(m_dropped_keys, event.key.key)
++				                        : Press(m_dropped_keys, event.key.key, drop);
++			}
++			case SDL_EVENT_KEY_UP: return std::erase(m_dropped_keys, event.key.key) != 0;
++			case SDL_EVENT_MOUSE_BUTTON_DOWN:
++				return Press(m_dropped_mouse, event.button.button,
++				             drop_desktop_keys && event.button.reserved != HARDWARE_INPUT);
++			case SDL_EVENT_MOUSE_BUTTON_UP: return std::erase(m_dropped_mouse, event.button.button) != 0;
++			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
++			case SDL_EVENT_GAMEPAD_BUTTON_UP: return Click(event.gbutton);
++			case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
++			case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
++			case SDL_EVENT_GAMEPAD_TOUCHPAD_UP: Touch(event.gtouchpad); return false;
++			default: return false;
++		}
++	}
++
++private:
++	struct Pad {
++		int  id          = -1;
++		bool left_click  = false;
++		bool right_click = false;
++	};
++
++	template <typename T>
++	static bool Contains(const std::vector<T>& values, T value) {
++		return std::find(values.begin(), values.end(), value) != values.end();
++	}
++
++	// A dropped press is remembered, so its release is dropped too even if the player changed
++	// meanwhile: a lone release would let go of the same button held on the pad.
++	template <typename T>
++	static bool Press(std::vector<T>& dropped, T value, bool drop) {
++		if (Contains(dropped, value)) {
++			return true;
++		}
++		if (drop) {
++			dropped.push_back(value);
++		}
++		return drop;
++	}
++
++	Pad* Find(SDL_JoystickID id) {
++		const auto pad = std::find_if(m_pads.begin(), m_pads.end(),
++		                              [id](const Pad& item) { return item.id == static_cast<int>(id); });
++		return pad != m_pads.end() ? &*pad : nullptr;
++	}
++
++	// True when the other touchpad still holds the one touchpad button down, so nothing changes.
++	bool Click(SDL_GamepadButtonEvent& event) {
++		const bool left = event.button == SDL_GAMEPAD_BUTTON_TOUCHPAD;
++		if (!left && event.button != SDL_GAMEPAD_BUTTON_MISC2) {
++			return false;
++		}
++		Pad* pad = Find(event.which);
++		if (pad == nullptr) {
++			return false;
++		}
++		(left ? pad->left_click : pad->right_click) = event.down;
++		event.button                                = SDL_GAMEPAD_BUTTON_TOUCHPAD;
++		return left ? pad->right_click : pad->left_click;
++	}
++
++	void Touch(SDL_GamepadTouchpadEvent& event) {
++		if (event.touchpad < 0 || event.touchpad > 1 || event.finger != 0 || Find(event.which) == nullptr) {
++			return;
++		}
++		event.x        = (std::clamp(event.x, 0.0f, 1.0f) + static_cast<float>(event.touchpad)) * 0.5f;
++		event.finger   = event.touchpad;
++		event.touchpad = 0;
++	}
++
++	std::vector<Pad>         m_pads;
++	std::vector<int>         m_virtual_pads;
++	std::vector<SDL_Keycode> m_dropped_keys;
++	std::vector<Uint8>       m_dropped_mouse;
++};
++
++} // namespace Libs::Controller
++
++#endif /* EMULATOR_INCLUDE_EMULATOR_STEAM_PAD_H_ */
+diff --git a/src/libs/steamPadInput.cpp b/src/libs/steamPadInput.cpp
+new file mode 100644
+index 00000000..bb1ea47d
+--- /dev/null
++++ b/src/libs/steamPadInput.cpp
+@@ -0,0 +1,44 @@
++// Tells a real keyboard and mouse from the copies Steam makes of a Steam Controller's buttons
++// (libs/steamPad.h). Steam types them with SendInput, and Windows remembers that they were injected.
++#include "common/common.h"
++#include "libs/controller.h"
++#include "libs/steamPad.h"
++
++#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#endif
++
++namespace Libs::Controller {
++
++#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
++// SDL calls event watches while Windows still delivers the message, the only time it can be asked.
++static bool SDLCALL MarkHardwareInput(void* /*userdata*/, SDL_Event* event) {
++	const bool key = event->type == SDL_EVENT_KEY_DOWN;
++	if (!key && event->type != SDL_EVENT_MOUSE_BUTTON_DOWN) {
++		return true;
++	}
++	bool hardware = false;
++	if (!key && SDL_GetWindowRelativeMouseMode(SDL_GetWindowFromID(event->button.windowID))) {
++		// Raw input: SDL names the device, and 0 stands for none: an injected click.
++		hardware = event->button.which != 0;
++	} else {
++		INPUT_MESSAGE_SOURCE source {};
++		hardware = GetCurrentInputMessageSource(&source) != FALSE && source.originId == IMO_HARDWARE;
++	}
++	if (hardware) {
++		(key ? event->key.reserved : event->button.reserved) = HARDWARE_INPUT;
++	}
++	return true;
++}
++#endif
++
++void WatchHardwareInput() {
++#if KYTY_PLATFORM == KYTY_PLATFORM_WINDOWS
++	SDL_AddEventWatch(MarkHardwareInput, nullptr);
++#endif
++}
++
++} // namespace Libs::Controller
+diff --git a/tests/ControllerSettingsTests.cpp b/tests/ControllerSettingsTests.cpp
+index 720f307d..3533a2e3 100644
+--- a/tests/ControllerSettingsTests.cpp
++++ b/tests/ControllerSettingsTests.cpp
+@@ -1,4 +1,5 @@
+ #include "hybrid/padQuit.h"
++#include "libs/steamPad.h"
+ // Exercise the production controller with deterministic host output and time.
+ #include <SDL3/SDL.h>
+ #include <array>
+@@ -25,6 +26,7 @@ Uint64                             now = 1000;
+ std::vector<Rumble>                rumble;
+ std::vector<Rumble>                haptics;
+ std::vector<std::array<Uint8, 32>> effects;
++std::vector<int>                    motion_on;
+ bool                               haptics_handles_rumble = false;
+ std::array<Rumble, 6>               pad_rumble {};
+ std::vector<int>                    closed_pads;
+@@ -46,6 +48,9 @@ SDL_GamepadType GetGamepadType(SDL_Gamepad* pad) {
+ SDL_GamepadType GetGamepadTypeForID(SDL_JoystickID id) {
+     return GetGamepadType(reinterpret_cast<SDL_Gamepad*>(static_cast<uintptr_t>(id)));
+ }
++// Pads 4 and 5 are Steam's virtual pad and a Steam Controller on its wireless puck.
++Uint16 GetGamepadVendorForID(SDL_JoystickID id) { return id == 4 || id == 5 ? 0x28de : 0x054c; }
++Uint16 GetGamepadProductForID(SDL_JoystickID id) { return id == 4 ? 0x11ff : id == 5 ? 0x1304 : 0x0ce6; }
+ SDL_PropertiesID GetGamepadProperties(SDL_Gamepad* pad) {
+     return static_cast<SDL_PropertiesID>(reinterpret_cast<uintptr_t>(pad));
+ }
+@@ -57,7 +62,12 @@ bool RumbleGamepad(SDL_Gamepad* pad, Uint16 large, Uint16 small, Uint32 duration
+ 	pad_rumble[reinterpret_cast<uintptr_t>(pad)] = rumble.back();
+ 	return true;
+ }
+-bool SendGamepadEffect(SDL_Gamepad*, const void* data, int size) {
++bool SendGamepadEffect(SDL_Gamepad* pad, const void* data, int size) {
++	if (size == 64) {
++		Check(std::memcmp(data, Libs::Controller::STEAM_MOTION_ON.data(), 64) == 0, "unexpected Steam Controller report");
++		motion_on.push_back(static_cast<int>(reinterpret_cast<uintptr_t>(pad)));
++		return true;
++	}
+ 	Check(size == 32, "unexpected DualSense effect size");
+ 	std::array<Uint8, 32> effect {};
+ 	std::memcpy(effect.data(), data, effect.size());
+@@ -84,6 +94,8 @@ void Delay(Uint32) {}
+ #define SDL_GetGamepadFromID        Fake::GetGamepadFromID
+ #define SDL_GetGamepadType          Fake::GetGamepadType
+ #define SDL_GetGamepadTypeForID     Fake::GetGamepadTypeForID
++#define SDL_GetGamepadVendorForID   Fake::GetGamepadVendorForID
++#define SDL_GetGamepadProductForID  Fake::GetGamepadProductForID
+ #define SDL_GetGamepadProperties    Fake::GetGamepadProperties
+ #define SDL_GetBooleanProperty      Fake::GetBooleanProperty
+ #define SDL_RumbleGamepad           Fake::RumbleGamepad
+@@ -98,6 +110,8 @@ void Delay(Uint32) {}
+ #undef SDL_GetGamepadFromID
+ #undef SDL_GetGamepadType
+ #undef SDL_GetGamepadTypeForID
++#undef SDL_GetGamepadVendorForID
++#undef SDL_GetGamepadProductForID
+ #undef SDL_GetGamepadProperties
+ #undef SDL_GetBooleanProperty
+ #undef SDL_RumbleGamepad
+@@ -686,6 +700,80 @@ void TestExplicitPreference() {
+     Check(GetActiveControllerId() == 1, "non-preferred press replaced a connected preferred pad");
+ }
+ 
++bool DropsKey(SDL_Keycode key, bool down) {
++    SDL_Event event {};
++    event.type     = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
++    event.key.key  = key;
++    event.key.down = down;
++    return FilterSteamPadEvent(event);
++}
++
++// ASTROHYBRID_PAD_PREFER=auto or steam.
++void TestSteamController(bool prefer_steam) {
++    Controller controller;
++    Connect(4);
++    Check(GetActiveControllerId() == (prefer_steam ? 1 : 4), "virtual pad routing without a Steam Controller");
++    Check(!DropsKey(SDLK_ESCAPE, true), "keyboard blocked without a Steam Controller");
++    Check(!DropsKey(SDLK_ESCAPE, false), "key release blocked without a Steam Controller");
++    Connect(5);
++    Check(GetActiveControllerId() == 5, "Steam Controller did not become player one");
++    now += 5000;
++    PadPressed(4);
++    Check(GetActiveControllerId() == 5, "Steam's virtual pad took player one from the Steam Controller");
++    Check(DropsKey(SDLK_ESCAPE, true), "Steam's desktop Escape reached the game");
++    if (!prefer_steam) {
++        now += 5000;
++        PadPressed(1);
++        Check(GetActiveControllerId() == 1, "another pad could not take player one");
++        Check(!DropsKey(SDLK_SPACE, true), "keyboard blocked while another pad plays");
++    }
++    Disconnect(5);
++    Check(DropsKey(SDLK_ESCAPE, false), "release of a dropped key reached the game after a disconnect");
++    Check(!DropsKey(SDLK_ESCAPE, true), "keyboard stayed blocked after the Steam Controller left");
++    now += 5000;
++    PadPressed(4);
++    Check(GetActiveControllerId() == 4, "virtual pad unusable after the Steam Controller left");
++}
++
++// Steam turned the motion sensors off: they are turned on again, for the pad that plays only.
++void TestSteamMotion() {
++    const float rest[3] {0.0f, 9.8f, 0.0f};
++    Controller controller;
++    motion_on.clear();
++    Check(!KeepSteamMotion(true), "a DualSense is watched");
++    Connect(5);
++    Check(GetActiveControllerId() == 5 && KeepSteamMotion(true), "Steam Controller is not watched");
++    for (int i = 0; i < 100; i++) {
++        now += 100;
++        SetSensor(5, Sensor::Accel, rest, now * 1000);
++        Check(KeepSteamMotion(true), "Steam Controller is no longer watched");
++    }
++    Check(motion_on.empty(), "working sensors were turned on again");
++    now += 5000;
++    Check(!KeepSteamMotion(false) && KeepSteamMotion(true) && motion_on.empty(), "background time counts as a stop");
++    now += 250;
++    Check(KeepSteamMotion(true) && motion_on == std::vector<int> {5}, "stopped sensors were not turned on again");
++    PadPressed(1);
++    now += 5000;
++    PadPressed(1);
++    Check(GetActiveControllerId() == 1 && !KeepSteamMotion(true) && motion_on.size() == 1, "an idle Steam Controller is watched");
++}
++
++// Without a preference the first pad stays player one, except Steam's copy of the Steam Controller.
++void TestSteamControllerWithoutPreference() {
++    {
++        Controller controller;
++        Connect(5);
++        Check(GetActiveControllerId() == 1, "Steam Controller displaced a real first pad");
++    }
++    Controller controller;
++    Disconnect(1);
++    Connect(4);
++    Check(GetActiveControllerId() == 4, "virtual pad is not player one");
++    Connect(5);
++    Check(GetActiveControllerId() == 5, "Steam Controller stayed behind its virtual copy");
++}
++
+ void TestTiltDeadzone() {
+     Controller controller;
+     const auto read = [] { PadData data{}; Check(PadReadState(1, &data) == 0, "tilt pad read"); return data; };
+@@ -711,13 +799,16 @@ int main(int argc, char** argv) {
+     if (argc > 1) {
+         Config::Initialize();
+         prefer_test = std::strcmp(argv[1], "--prefer") == 0;
+-        if (prefer_test) TestExplicitPreference(); else TestAutomaticSwitching();
++        if (std::strcmp(argv[1], "--steam-auto") == 0) { TestSteamController(false); TestSteamMotion(); }
++        else if (std::strcmp(argv[1], "--steam-prefer") == 0) TestSteamController(true);
++        else if (prefer_test) TestExplicitPreference(); else TestAutomaticSwitching();
+         Config::Shutdown();
+         return 0;
+     }
+     TestQuitHold();
+ 	Config::Initialize();
+     TestTiltDeadzone();
++    TestSteamControllerWithoutPreference();
+ 	TestPlayerUserIds();
+ 	TestPadPortOwnership();
+ 	TestSettingCycles();
+diff --git a/tests/SteamPadTests.cpp b/tests/SteamPadTests.cpp
+new file mode 100644
+index 00000000..b63cfd2b
+--- /dev/null
++++ b/tests/SteamPadTests.cpp
+@@ -0,0 +1,174 @@
++// The event rules for a Steam Controller (libs/steamPad.h), without a device.
++#include "libs/steamPad.h"
++
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++
++namespace {
++using namespace Libs::Controller;
++
++constexpr int STEAM_PAD = 3;
++constexpr int OTHER_PAD = 7;
++
++void Check(bool condition, const char* text) {
++	if (!condition) {
++		std::fprintf(stderr, "SteamPadTests: %s\n", text);
++		std::abort();
++	}
++}
++
++SteamPads Pads() {
++	SteamPads pads;
++	pads.Add(STEAM_PAD, 0x28de, 0x1304);
++	pads.Add(OTHER_PAD, 0x054c, 0x0ce6);
++	return pads;
++}
++
++SDL_Event Key(SDL_Keycode key, bool down, bool repeat = false) {
++	SDL_Event event {};
++	event.type       = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
++	event.key.key    = key;
++	event.key.down   = down;
++	event.key.repeat = repeat;
++	return event;
++}
++
++SDL_Event Mouse(Uint8 button, bool down) {
++	SDL_Event event {};
++	event.type          = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
++	event.button.button = button;
++	event.button.down   = down;
++	return event;
++}
++
++SDL_Event Button(int id, SDL_GamepadButton button, bool down) {
++	SDL_Event event {};
++	event.type           = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
++	event.gbutton.which  = static_cast<SDL_JoystickID>(id);
++	event.gbutton.button = static_cast<Uint8>(button);
++	event.gbutton.down   = down;
++	return event;
++}
++
++SDL_Event Touch(int id, int touchpad, float x, float y) {
++	SDL_Event event {};
++	event.type               = SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION;
++	event.gtouchpad.which    = static_cast<SDL_JoystickID>(id);
++	event.gtouchpad.touchpad = touchpad;
++	event.gtouchpad.x        = x;
++	event.gtouchpad.y        = y;
++	return event;
++}
++
++bool Drops(SteamPads& pads, SDL_Event event, bool plays) {
++	return pads.Filter(event, plays);
++}
++
++void TestDevices() {
++	for (const int product: {0x1302, 0x1303, 0x1304, 0x1305}) {
++		Check(IsSteamController(0x28de, static_cast<uint16_t>(product)), "a Steam Controller connection is unknown");
++	}
++	Check(!IsSteamController(0x28de, 0x1205), "the Steam Deck counts as a Steam Controller");
++	Check(!IsSteamController(0x28de, 0x11ff), "Steam's virtual pad counts as a Steam Controller");
++	Check(!IsSteamController(0x054c, 0x1304), "another vendor's pad counts as a Steam Controller");
++
++	auto pads = Pads();
++	pads.Add(9, 0x28de, 0x11ff);
++	Check(pads.IsController(STEAM_PAD) && !pads.IsController(OTHER_PAD) && !pads.IsController(9), "pad kinds");
++	Check(pads.IsVirtual(9) && !pads.IsVirtual(STEAM_PAD), "virtual pad kind");
++	pads.Remove(STEAM_PAD);
++	pads.Remove(9);
++	Check(!pads.Any() && !pads.IsVirtual(9), "a removed pad is still known");
++}
++
++void TestIgnoreList() {
++	Check(WithoutSteamControllers("0x28de/0x1302,0x28de/0x1304,0x054c/0x0ce6") == "0x054c/0x0ce6", "Steam entries stayed");
++	Check(WithoutSteamControllers("0x054C/0x0CE6,0x28DE/0x1303") == "0x054C/0x0CE6", "upper case entry stayed");
++	Check(WithoutSteamControllers("0x28de/0x1205,0x045e/0x02ea") == "0x28de/0x1205,0x045e/0x02ea", "other entries changed");
++	Check(WithoutSteamControllers("0x28de/0x1304").empty(), "a lone Steam entry stayed");
++	Check(WithoutSteamControllers("").empty(), "empty list");
++	Check(WithoutSteamControllers("@pads.txt") == "@pads.txt", "a file reference changed");
++}
++
++void TestDesktopKeys() {
++	auto pads = Pads();
++	for (const auto key: {SDLK_ESCAPE, SDLK_SPACE, SDLK_RETURN, SDLK_TAB, SDLK_LEFT, SDLK_LALT}) {
++		Check(Drops(pads, Key(key, true), true) && Drops(pads, Key(key, true, true), true) &&
++		          Drops(pads, Key(key, false), true), "a desktop layout key reached the game");
++		Check(!Drops(pads, Key(key, true), false) && !Drops(pads, Key(key, false), false),
++		      "the keyboard is blocked while another device plays");
++	}
++	for (const auto key: {SDLK_F9, SDLK_F10, SDLK_F11, SDLK_HOME, SDLK_W}) {
++		Check(!Drops(pads, Key(key, true), true) && !Drops(pads, Key(key, false), true), "a shortcut key is blocked");
++	}
++	Check(Drops(pads, Mouse(SDL_BUTTON_LEFT, true), true) && Drops(pads, Mouse(SDL_BUTTON_LEFT, false), true),
++	      "Steam's click for the right trigger reached the game");
++
++	// A real keyboard and mouse, as Windows reports them, keep working next to the pad.
++	auto real_key = Key(SDLK_ESCAPE, true);
++	real_key.key.reserved = HARDWARE_INPUT;
++	auto real_click = Mouse(SDL_BUTTON_LEFT, true);
++	real_click.button.reserved = HARDWARE_INPUT;
++	Check(!Drops(pads, real_key, true) && !Drops(pads, Key(SDLK_ESCAPE, false), true), "the real keyboard is blocked");
++	Check(!Drops(pads, real_click, true) && !Drops(pads, Mouse(SDL_BUTTON_LEFT, false), true), "the real mouse is blocked");
++
++	// The player changes while a key is down: press and release stay a pair.
++	Check(Drops(pads, Key(SDLK_ESCAPE, true), true) && Drops(pads, Key(SDLK_ESCAPE, false), false),
++	      "the release of a dropped key reached the game");
++	Check(!Drops(pads, Key(SDLK_SPACE, true), false), "real key blocked");
++	Check(Drops(pads, Key(SDLK_SPACE, true, true), true), "repeat reached the game");
++	Check(!Drops(pads, Key(SDLK_SPACE, false), true), "a key held since before the pad took over sticks");
++}
++
++void TestTouchPads() {
++	auto pads = Pads();
++	auto left = Touch(STEAM_PAD, 0, 1.0f, 0.25f);
++	Check(!pads.Filter(left, true) && left.gtouchpad.touchpad == 0 && left.gtouchpad.finger == 0 &&
++	          std::fabs(left.gtouchpad.x - 0.5f) < 1e-6f && left.gtouchpad.y == 0.25f, "left pad is not the left half");
++	auto right = Touch(STEAM_PAD, 1, 0.5f, 0.75f);
++	Check(!pads.Filter(right, true) && right.gtouchpad.touchpad == 0 && right.gtouchpad.finger == 1 &&
++	          std::fabs(right.gtouchpad.x - 0.75f) < 1e-6f && right.gtouchpad.y == 0.75f, "right pad is not the right half");
++	auto other = Touch(OTHER_PAD, 0, 0.9f, 0.5f);
++	Check(!pads.Filter(other, true) && other.gtouchpad.x == 0.9f && other.gtouchpad.finger == 0, "a DualSense touch changed");
++}
++
++void TestTouchPadClicks() {
++	auto pads  = Pads();
++	auto click = Button(STEAM_PAD, SDL_GAMEPAD_BUTTON_MISC2, true);
++	Check(!pads.Filter(click, true) && click.gbutton.button == SDL_GAMEPAD_BUTTON_TOUCHPAD, "right pad click is not the touchpad button");
++	Check(Drops(pads, Button(STEAM_PAD, SDL_GAMEPAD_BUTTON_TOUCHPAD, true), true), "second pad pressed the button again");
++	Check(Drops(pads, Button(STEAM_PAD, SDL_GAMEPAD_BUTTON_MISC2, false), true), "button released while the left pad holds it");
++	Check(!Drops(pads, Button(STEAM_PAD, SDL_GAMEPAD_BUTTON_TOUCHPAD, false), true), "button never released");
++	auto south = Button(STEAM_PAD, SDL_GAMEPAD_BUTTON_SOUTH, true);
++	Check(!pads.Filter(south, true) && south.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH, "a face button changed");
++	auto misc = Button(OTHER_PAD, SDL_GAMEPAD_BUTTON_MISC2, true);
++	Check(!pads.Filter(misc, true) && misc.gbutton.button == SDL_GAMEPAD_BUTTON_MISC2, "another pad's button changed");
++}
++void TestMotionWatch() {
++	SteamMotionWatch watch;
++	Check(!watch.Due(STEAM_PAD, 1000) && !watch.Due(STEAM_PAD, 1249), "a pad that just started counts as stopped");
++	for (uint64_t now = 1250; now < 3000; now += 4) {
++		Check(watch.Reading(STEAM_PAD, now) == 0 && !watch.Due(STEAM_PAD, now), "running sensors count as stopped");
++	}
++	Check(!watch.Due(STEAM_PAD, 3200) && watch.Due(STEAM_PAD, 3300), "stopped sensors were not noticed");
++	Check(!watch.Due(STEAM_PAD, 3301) && !watch.Due(STEAM_PAD, 3799) && watch.Due(STEAM_PAD, 3800), "wrong retry pace");
++	Check(watch.Reading(STEAM_PAD, 3810) == 3810 - 2998 && watch.Reading(STEAM_PAD, 3814) == 0, "wrong length of the gap");
++
++	// In the background no readings arrive; the time spent there is not a stop.
++	watch.Reset();
++	Check(!watch.Due(STEAM_PAD, 60000) && !watch.Due(STEAM_PAD, 60249) && watch.Due(STEAM_PAD, 60250), "wrong start after a pause");
++	Check(!watch.Due(OTHER_PAD, 60260) && watch.Reading(OTHER_PAD, 60270) == 0, "another pad inherits a stop");
++}
++} // namespace
++
++int main() {
++	TestDevices();
++	TestIgnoreList();
++	TestDesktopKeys();
++	TestTouchPads();
++	TestTouchPadClicks();
++	TestMotionWatch();
++	std::puts("SteamPadTests: ok");
++	return 0;
++}

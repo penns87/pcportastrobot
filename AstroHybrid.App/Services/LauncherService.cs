@@ -666,10 +666,10 @@ namespace AstroHybrid.App.Services
             }
 
             // Controller settings
-            var padValues = new[] { "auto", "ps", "xbox", "switch", "generic" };
-            if (settings.Controller >= 0 && settings.Controller < padValues.Length)
+            if (settings.Controller >= 0 && settings.Controller < AppSettings.PadPreferences.Length &&
+                AppSettings.PadPreferences[settings.Controller] is string preferred)
             {
-                env["ASTROHYBRID_PAD_PREFER"] = padValues[settings.Controller];
+                env["ASTROHYBRID_PAD_PREFER"] = preferred;
             }
             // Keyboard & Mouse: the keyboard is player 1 and pads are ignored; the mouse turns the camera.
             if (settings.Controller == KeyBindings.KeyboardControllerIndex)

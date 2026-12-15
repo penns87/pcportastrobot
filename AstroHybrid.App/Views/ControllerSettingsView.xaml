@@ -59,7 +59,11 @@
                     </Grid>
 
                     <TextBlock Style="{StaticResource MutedTextStyle}" Margin="0,8,0,0" TextWrapping="Wrap">
-                        Auto detects the controller you press. PlayStation and Switch Pro controllers support motion and haptics. Xbox controllers use View/Back button for tilt. Keyboard &amp; Mouse plays with the keys below and turns the camera with the mouse; controllers are ignored.
+                        Auto detects the controller you press. PlayStation, Switch Pro and Steam Controllers support motion and haptics. Xbox controllers use View/Back button for tilt. Keyboard &amp; Mouse plays with the keys below and turns the camera with the mouse; controllers are ignored.
+                    </TextBlock>
+
+                    <TextBlock Style="{StaticResource MutedTextStyle}" Margin="0,4,0,0" TextWrapping="Wrap">
+                        Steam Controller: while Steam is running, its X button can also open Steam's on-screen keyboard. Close Steam before you play to stop this.
                     </TextBlock>
 
                     <TextBlock Style="{StaticResource MutedTextStyle}" Margin="0,4,0,0" TextWrapping="Wrap">
@@ -195,7 +199,7 @@
                     </Grid>
 
                     <TextBlock Style="{StaticResource MutedTextStyle}" Margin="0,8,0,0" TextWrapping="Wrap">
-                        DualSense and Switch Pro controllers have built-in motion sensors. The tilt settings apply to Xbox and generic pads, which tilt with the right stick; a gentler strength helps where the game wants small, steady movements.
+                        DualSense, Switch Pro and Steam Controllers have built-in motion sensors. The tilt settings apply to Xbox and generic pads, which tilt with the right stick; a gentler strength helps where the game wants small, steady movements.
                     </TextBlock>
                 </StackPanel>
             </Border>
