@@ -113,6 +113,7 @@ namespace AstroHybrid.App.Views
                     "DualShock 4" => "🎮",
                     "Xbox" => "🎮",
                     "Switch Pro" => "🎮",
+                    "Steam Controller" => "🎮",
                     _ => "🎮"
                 };
             }

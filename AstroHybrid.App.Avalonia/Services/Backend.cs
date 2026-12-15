@@ -638,6 +638,13 @@ public sealed class Backend
             var devices = File.ReadAllText("/proc/bus/input/devices");
             foreach (var block in devices.Split("\n\n", StringSplitOptions.RemoveEmptyEntries))
             {
+                // A Steam Controller has no joystick node: the game reads it directly.
+                if (IsSteamController(block))
+                {
+                    result.Add(new GamePadInfo("Steam Controller", "Steam Controller", true, true, false));
+                    continue;
+                }
+
                 if (!block.Contains("js", StringComparison.Ordinal) ||
                     !(block.Contains("Steam", StringComparison.OrdinalIgnoreCase) ||
                       block.Contains("Controller", StringComparison.OrdinalIgnoreCase) ||
@@ -676,6 +683,13 @@ public sealed class Backend
             .Select(group => group.First())
             .ToList();
     }
+
+    // Valve's second Steam Controller in a /proc/bus/input/devices entry: USB (1302), Bluetooth (1303)
+    // or its wireless puck (1304, 1305).
+    private static bool IsSteamController(string device) =>
+        device.Contains("Vendor=28de", StringComparison.OrdinalIgnoreCase) &&
+        new[] { "Product=1302", "Product=1303", "Product=1304", "Product=1305" }
+            .Any(product => device.Contains(product, StringComparison.OrdinalIgnoreCase));
 
     private static string PadFamily(string name)
     {

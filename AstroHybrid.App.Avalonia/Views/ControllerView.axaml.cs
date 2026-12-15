@@ -15,9 +15,10 @@ public partial class ControllerView : UserControl, IPageRefresh
         "Xbox",
         "Switch Pro (and compatible pads)",
         "Other / generic",
+        "Steam Controller (second generation)",
     };
 
-    private static readonly string[] ControllerValues = { "auto", "ps", "xbox", "switch", "generic" };
+    private static readonly string[] ControllerValues = { "auto", "ps", "xbox", "switch", "generic", "steam" };
 
     private static readonly string[] PromptLabels = { "PlayStation (Default)", "Xbox" };
     private static readonly string[] CentreShortcuts = { "F9", "Home", "F12", "Insert" };

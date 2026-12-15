@@ -107,6 +107,10 @@ namespace AstroHybrid.App.Models
         [JsonPropertyName("fgAuto")]
         public bool FrameGenAuto { get; set; } = false;
 
+        // ASTROHYBRID_PAD_PREFER for every Controller value, in the order of the Controller
+        // page's list. null: Keyboard & Mouse (KeyBindings.KeyboardControllerIndex), which uses no pad.
+        internal static readonly string?[] PadPreferences = { "auto", "ps", "xbox", "switch", "generic", null, "steam" };
+
         [JsonPropertyName("pad")]
         public int Controller { get; set; } = 0;
 
@@ -428,7 +432,7 @@ namespace AstroHybrid.App.Models
             CheatInfiniteAirJumps = CheatCatalog.Sanitize(CheatId.InfiniteAirJumps, CheatInfiniteAirJumps);
             CheatNoClip = CheatCatalog.Sanitize(CheatId.NoClip, CheatNoClip);
             CheatCoinMagnet = CheatCatalog.Sanitize(CheatId.CoinMagnet, CheatCoinMagnet);
-            if (Controller < 0 || Controller > 4) Controller = 0;
+            if (Controller < 0 || Controller >= PadPreferences.Length) Controller = 0;
             if (ControllerPrompts < 0 || ControllerPrompts > 1) ControllerPrompts = 0;
             DualSenseSpeakerVolume = Math.Max(0, Math.Min(100, DualSenseSpeakerVolume));
             if (CpPriority < 0 || CpPriority > 2) CpPriority = 2;

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Management;
 using System.Runtime.InteropServices;
 using AstroHybrid.App.Models;
@@ -12,6 +13,13 @@ namespace AstroHybrid.App.Services
 {
     public class ControllerDetector
     {
+        internal const string SteamControllerType = "Steam Controller";
+
+        // Valve's second Steam Controller on USB, Bluetooth or its wireless puck. Windows writes
+        // VID_28DE&PID_1304 for USB devices and VID&0228DE_PID&1303 for Bluetooth ones.
+        private static readonly Regex SteamControllerId =
+            new Regex("vid[_&](?:02)?28de[_&]pid[_&]130[2-5]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
         public List<ControllerInfo> DetectControllers()
         {
             var controllers = new List<ControllerInfo>();
@@ -26,7 +34,7 @@ namespace AstroHybrid.App.Services
                 foreach (var obj in searcher.Get())
                 {
                     var controller = CreateControllerInfo(obj);
-                    if (controller != null)
+                    if (controller != null && !IsListedSteamController(controllers, controller))
                         controllers.Add(controller);
                 }
             }
@@ -87,7 +95,11 @@ namespace AstroHybrid.App.Services
             return ClassifyController(name.Trim(), deviceId, pnpId, 0, 0);
         }
 
-        private static ControllerInfo ClassifyController(string name, string instanceId, string pnpId, ushort vid, ushort pid)
+        // One Steam Controller is about ten Windows devices: a puck has a set for each of its four slots.
+        internal static bool IsListedSteamController(List<ControllerInfo> controllers, ControllerInfo controller) =>
+            controller.Type == SteamControllerType && controllers.Any(c => c.Type == SteamControllerType);
+
+        internal static ControllerInfo ClassifyController(string name, string instanceId, string pnpId, ushort vid, ushort pid)
         {
             var controller = new ControllerInfo
             {
@@ -99,7 +111,14 @@ namespace AstroHybrid.App.Services
             var nameLower = name.ToLowerInvariant();
             var pnpLower = pnpId.ToLowerInvariant();
 
-            if (vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2) ||
+            if (vid == 0x28DE && pid >= 0x1302 && pid <= 0x1305 || SteamControllerId.IsMatch(pnpId))
+            {
+                controller.Name = SteamControllerType;
+                controller.Type = SteamControllerType;
+                controller.HasHaptics = true;
+                controller.HasMotionSensors = true;
+            }
+            else if (vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2) ||
                 nameLower.Contains("dualsense") || nameLower.Contains("dual sense") || nameLower.Contains("wireless controller") ||
                 pnpLower.Contains("sony") && (pnpLower.Contains("dualsense") || pnpLower.Contains("ps5")) ||
                 pnpLower.Contains("vid_054c") && (pnpLower.Contains("pid_0ce6") || pnpLower.Contains("pid_0df2")))
@@ -350,11 +369,12 @@ namespace AstroHybrid.App.Services
 
         public string GetRecommendedControllerType(List<ControllerInfo> controllers)
         {
-            // Priority: DualSense > Switch Pro > Xbox > Generic
+            // Priority: DualSense > DualShock 4 > Steam Controller > Switch Pro > Xbox > Generic
             var priority = new Dictionary<string, int>
             {
-                { "DualSense", 4 },
-                { "DualShock 4", 3 },
+                { "DualSense", 5 },
+                { "DualShock 4", 4 },
+                { SteamControllerType, 3 },
                 { "Switch Pro", 2 },
                 { "Xbox", 1 },
                 { "Generic", 0 }
