@@ -48,7 +48,7 @@ try
     if (backend.GameRunning || !backend.StatusMessage.Contains("does not support Fixed 1080p"))
         throw new Exception("An unsupported game executable should report the fixed resolution mismatch");
 
-    var (original, patched) = RenderResolutionFixture.Create();
+    var (original, patched) = RenderResolutionFixture.Create(lockedTier: 0);
     var originalFile = Path.Combine(backend.HybridDirectory, "AstroBot");
     File.WriteAllBytes(originalFile, original);
     var originalMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;

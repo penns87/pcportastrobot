@@ -21,9 +21,9 @@ namespace AstroHybrid.App.Tests
         }
 
         [Fact]
-        public void FixedLaunchUsesEveryTierAndKeepsOriginalAndTemporalOutput()
+        public void FixedLaunchLocksTierZeroResizesEveryTierAndKeepsOriginalAndTemporalOutput()
         {
-            var (original, patched) = RenderResolutionFixture.Create();
+            var (original, patched) = RenderResolutionFixture.Create(lockedTier: 0);
             string source = Path.Combine(_runtime, "AstroBot.exe");
             File.WriteAllBytes(source, original);
             DateTime sourceStamp = File.GetLastWriteTimeUtc(source);
@@ -50,7 +50,7 @@ namespace AstroHybrid.App.Tests
         [InlineData(4)]
         public void UnsupportedInputLeavesOriginalAndExistingVariantIntact(int tableCount)
         {
-            var (original, _) = RenderResolutionFixture.Create(tableCount);
+            var (original, _) = RenderResolutionFixture.Create(tableCount, lockedTier: 0);
             string source = Path.Combine(_runtime, "AstroBot.exe");
             string destination = Path.Combine(_runtime, "AstroBot-Fixed1080p.exe");
             File.WriteAllBytes(source, original);
@@ -61,6 +61,25 @@ namespace AstroHybrid.App.Tests
             Assert.Equal(original, File.ReadAllBytes(source));
             Assert.Equal("previous variant", File.ReadAllText(destination));
             Assert.Equal(2, Directory.GetFiles(_runtime).Length);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(2)]
+        public void Fixed1080pNeedsExactlyOneTierSelection(int selectorCount)
+        {
+            var (stock, _) = RenderResolutionFixture.Create();
+            var selector = RenderResolutionFixture.Parse(RenderResolutionFixture.TierSelector);
+            var original = stock;
+            for (int i = 0; i < selectorCount; i++)
+                original = Combine(original, selector);
+            string source = Path.Combine(_runtime, "AstroBot.exe");
+            File.WriteAllBytes(source, original);
+
+            var error = Assert.Throws<InvalidDataException>(() => RenderResolutionPatcher.CreateFixed1080pVariant(source));
+            Assert.Contains("render tier selection", error.Message);
+            Assert.Equal(original, File.ReadAllBytes(source));
+            Assert.Single(Directory.GetFiles(_runtime));
         }
 
         [Fact]
