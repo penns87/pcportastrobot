@@ -718,6 +718,8 @@ namespace AstroHybrid.App.ViewModels
                 int mode = _mainViewModel.Settings.FrameGenMode;
                 if (!IsFrameGenAvailable)
                     return "Frame generation (NVIDIA DLSS Frame Generation) needs DLSS upscaling: choose Auto or NVIDIA DLSS above.";
+                if (mode != 0 && _mainViewModel.HardwareInfo?.GpuSchedulingOff == true)
+                    return "Frame generation will not start: Windows \"Hardware-accelerated GPU scheduling\" is off. Turn it on in Windows Settings > System > Display > Graphics > Advanced graphics settings, then restart the PC. Until then the game runs at its frame limit without generated frames.";
                 if (mode == 0)
                     return "Frame generation multiplies the frames you see (30 FPS limit x2 = 60 on screen) and turns Reflex on itself. It runs only while the game window is focused. Do not also use NVIDIA Smooth Motion.";
 

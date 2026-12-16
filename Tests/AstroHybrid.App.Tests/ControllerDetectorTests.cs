@@ -73,6 +73,63 @@ namespace AstroHybrid.App.Tests
                 new ControllerDetector().GetRecommendedControllerType(new List<ControllerInfo> { xbox, steam }));
         }
 
+        [Fact]
+        public void OnlyGameControllersAreListedOncePerPad()
+        {
+            // The HID and game controller entries of a PC with a Steam Controller, an Xbox pad on
+            // Bluetooth, a gaming mouse, a keyboard, a PlayStation headset and Steam Input running.
+            var devices = new List<(string Name, string DeviceId, string PnpId)>();
+            void Add(string name, string id) => devices.Add((name, id, id));
+            Add("Bluetooth LE XINPUT compatible input device", @"BTHLEDEVICE\{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID&02045E_PID&0B22_REV&0523_AC8EBD41E791\9");
+            Add("HID-compliant consumer control device", @"HID\VID_046D&PID_C08B&MI_01&COL02\8");
+            Add("HID-compliant consumer control device", @"HID\VID_054C&PID_0FA8&MI_05&COL02\8");
+            Add("HID-compliant device", @"HID\HID_DEVICE_SYSTEM_VHF\1");
+            Add("HID-compliant headset", @"HID\VID_054C&PID_0FA8&MI_05&COL04\8");
+            Add("HID-compliant system controller", @"HID\VID_046D&PID_C08B&MI_01&COL03\8");
+            Add("HID-compliant vendor-defined device", @"HID\VID_054C&PID_0FA8&MI_05&COL01\8");
+            Add("HID-compliant wireless radio controls", @"HID\VID_19F5&PID_6130&MI_02&COL05\8");
+            Add("Logitech G HUB Virtual Keyboard", @"LGHUBDEVICE\VID_046D&PID_C232\1");
+            Add("USB Input Device", @"USB\VID_046D&PID_C08B&MI_00\7");
+            Add("USB Input Device", @"USB\VID_054C&PID_0FA8&MI_05\7");
+            Add("Virtual HID Framework (VHF) HID device", @"VHF\HID_DEVICE_SYSTEM_VHF\1");
+            Add("XBOX Synthetic Gamepad Bus", @"SWD\SYNTHETICGAMEPADENUM\1");
+            foreach (var mi in new[] { "02", "03", "04", "05" })
+            {
+                Add("HID-compliant vendor-defined device", $@"HID\VID_28DE&PID_1304&MI_{mi}&COL03\8");
+                Add("USB Input Device", $@"USB\VID_28DE&PID_1304&MI_{mi}\7");
+            }
+            Add("HID-compliant game controller", @"HID\VID_0079&PID_0006\8");
+            Add("HID-compliant game controller", @"HID\VID_0079&PID_0006&COL02\8");
+
+            var controllers = ControllerDetector.ControllersFromDevices(devices);
+            Assert.Equal(new[] { "Xbox", "Steam Controller", "Generic" }, controllers.ConvertAll(c => c.Type));
+            Assert.Equal("Xbox Wireless Controller", controllers[0].Name);
+        }
+
+        [Theory]
+        [InlineData("DualSense Wireless Controller", @"HID\VID_054C&PID_0CE6&MI_03\8", "DualSense")]
+        [InlineData("Wireless Controller", @"HID\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&09CC\9", "DualShock 4")]
+        [InlineData("USB Input Device", @"USB\VID_054C&PID_09CC\7", "DualShock 4")]
+        [InlineData("HID-compliant headset", @"HID\VID_054C&PID_0FA8&MI_05&COL04\8", "")]
+        [InlineData("USB Input Device", @"USB\VID_045E&PID_07A5\7", "")]
+        [InlineData("HID-compliant game controller", @"HID\VID_045E&PID_02FF&IG_00\8", "Xbox")]
+        [InlineData("Pro Controller", @"HID\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002057E_PID&2009\9", "Switch Pro")]
+        public void ControllersAreToldApartFromOtherInputDevices(string name, string id, string expected)
+        {
+            Assert.Equal(expected, ControllerDetector.ClassifyController(name, id, id, 0, 0).Type);
+        }
+
+        [Theory]
+        [InlineData(@"USB\VID_28DE&PID_1304\1", 0x28DE, 0x1304)]
+        [InlineData(@"HID\{00001812-0000-1000-8000-00805F9B34FB}_DEV_VID&0228DE_PID&1303_REV&0001", 0x28DE, 0x1303)]
+        [InlineData(@"HID\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&0CE6\9", 0x054C, 0x0CE6)]
+        public void VendorAndProductIdsAreReadFromUsbAndBluetoothIds(string id, int vid, int pid)
+        {
+            Assert.True(ControllerDetector.TryReadVidPid(id, out ushort readVid, out ushort readPid));
+            Assert.Equal(vid, readVid);
+            Assert.Equal(pid, readPid);
+        }
+
         [Theory]
         [InlineData(0, "auto")]
         [InlineData(4, "generic")]

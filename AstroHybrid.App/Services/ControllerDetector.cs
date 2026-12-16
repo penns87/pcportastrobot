@@ -31,12 +31,13 @@ namespace AstroHybrid.App.Services
                 using var searcher = new ManagementObjectSearcher(
                     "SELECT DeviceID, Name, PNPDeviceID, Status FROM Win32_PnPEntity WHERE (PNPClass = 'GameController' OR PNPClass = 'HIDClass') AND Status = 'OK'");
 
+                var devices = new List<(string Name, string DeviceId, string PnpId)>();
                 foreach (var obj in searcher.Get())
                 {
-                    var controller = CreateControllerInfo(obj);
-                    if (controller != null && !IsListedSteamController(controllers, controller))
-                        controllers.Add(controller);
+                    devices.Add((obj["Name"]?.ToString() ?? "", obj["DeviceID"]?.ToString() ?? "",
+                        obj["PNPDeviceID"]?.ToString() ?? ""));
                 }
+                controllers.AddRange(ControllersFromDevices(devices));
             }
             catch (Exception ex)
             {
@@ -83,22 +84,54 @@ namespace AstroHybrid.App.Services
             return controllers;
         }
 
-        private ControllerInfo? CreateControllerInfo(ManagementBaseObject obj)
+        // Windows lists every HID collection of every input device here: mice, keyboards, headsets,
+        // receivers, and four to ten entries for one controller. Keep the game controllers, once each.
+        internal static List<ControllerInfo> ControllersFromDevices(IEnumerable<(string Name, string DeviceId, string PnpId)> devices)
         {
-            var name = obj["Name"]?.ToString() ?? "";
-            var deviceId = obj["DeviceID"]?.ToString() ?? "";
-            var pnpId = obj["PNPDeviceID"]?.ToString() ?? "";
-
-            if (string.IsNullOrEmpty(name))
-                return null;
-
-            return ClassifyController(name.Trim(), deviceId, pnpId, 0, 0);
+            var controllers = new List<ControllerInfo>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, deviceId, pnpId) in devices)
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                    continue;
+                var controller = ClassifyController(name.Trim(), deviceId, pnpId, 0, 0);
+                if (string.IsNullOrEmpty(controller.Type) || IsListedSteamController(controllers, controller))
+                    continue;
+                // One physical pad: its interfaces and collections share the vendor and product ids.
+                string key = TryReadVidPid(pnpId, out ushort vid, out ushort pid)
+                    ? $"{controller.Type}|{vid:X4}:{pid:X4}"
+                    : $"{controller.Type}|{controller.Name}";
+                if (seen.Add(key))
+                    controllers.Add(controller);
+            }
+            return controllers;
         }
 
         // One Steam Controller is about ten Windows devices: a puck has a set for each of its four slots.
         internal static bool IsListedSteamController(List<ControllerInfo> controllers, ControllerInfo controller) =>
             controller.Type == SteamControllerType && controllers.Any(c => c.Type == SteamControllerType);
 
+        // USB ids read VID_054C&PID_0CE6; Bluetooth ones put a source prefix before the vendor, as in
+        // VID&0228DE_PID&1303 or VID&0002054C_PID&0CE6.
+        private static readonly Regex VidPidId =
+            new Regex("vid[_&](?:[0-9a-f]{4}|[0-9a-f]{2})?([0-9a-f]{4})[_&]pid[_&]([0-9a-f]{4})",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        internal static bool TryReadVidPid(string pnpId, out ushort vid, out ushort pid)
+        {
+            vid = pid = 0;
+            var match = VidPidId.Match(pnpId ?? "");
+            if (!match.Success)
+                return false;
+            vid = Convert.ToUInt16(match.Groups[1].Value, 16);
+            pid = Convert.ToUInt16(match.Groups[2].Value, 16);
+            return true;
+        }
+
+        private static readonly HashSet<ushort> DualSensePids = new HashSet<ushort> { 0x0CE6, 0x0DF2 };
+        private static readonly HashSet<ushort> DualShock4Pids = new HashSet<ushort> { 0x05C4, 0x09CC, 0x0BA0, 0x0BA1 };
+
+        // Returns the device with an empty Type when it is not a game controller.
         internal static ControllerInfo ClassifyController(string name, string instanceId, string pnpId, ushort vid, ushort pid)
         {
             var controller = new ControllerInfo
@@ -110,6 +143,13 @@ namespace AstroHybrid.App.Services
 
             var nameLower = name.ToLowerInvariant();
             var pnpLower = pnpId.ToLowerInvariant();
+            if (vid == 0)
+                TryReadVidPid(pnpId, out vid, out pid);
+            // WinMM lists joysticks only, so everything it reports is a controller.
+            bool joystick = instanceId.StartsWith("WINMM\\", StringComparison.OrdinalIgnoreCase);
+            // Software buses and other system devices, not pads.
+            bool systemDevice = nameLower.Contains(" bus") || nameLower.Contains("system controller") ||
+                                nameLower.Contains("virtual hid framework");
 
             if (vid == 0x28DE && pid >= 0x1302 && pid <= 0x1305 || SteamControllerId.IsMatch(pnpId))
             {
@@ -118,20 +158,21 @@ namespace AstroHybrid.App.Services
                 controller.HasHaptics = true;
                 controller.HasMotionSensors = true;
             }
-            else if (vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2) ||
-                nameLower.Contains("dualsense") || nameLower.Contains("dual sense") || nameLower.Contains("wireless controller") ||
-                pnpLower.Contains("sony") && (pnpLower.Contains("dualsense") || pnpLower.Contains("ps5")) ||
-                pnpLower.Contains("vid_054c") && (pnpLower.Contains("pid_0ce6") || pnpLower.Contains("pid_0df2")))
+            else if (vid == 0x054C && DualSensePids.Contains(pid) ||
+                nameLower.Contains("dualsense") || nameLower.Contains("dual sense") ||
+                // Both PlayStation pads call themselves "Wireless Controller" on Bluetooth.
+                nameLower.Contains("wireless controller") && !(vid == 0x054C && DualShock4Pids.Contains(pid)) ||
+                pnpLower.Contains("sony") && (pnpLower.Contains("dualsense") || pnpLower.Contains("ps5")))
             {
                 controller.Type = "DualSense";
                 controller.HasHaptics = true;
                 controller.HasTriggerEffects = true;
                 controller.HasMotionSensors = true;
             }
-            else if (vid == 0x054C ||
+            // Sony also makes headsets and receivers: only its controllers count.
+            else if (vid == 0x054C && (DualShock4Pids.Contains(pid) || joystick || nameLower.Contains("controller")) ||
                      nameLower.Contains("dualshock 4") || nameLower.Contains("dualshock4") ||
-                     pnpLower.Contains("sony") && pnpLower.Contains("dualshock") ||
-                     pnpLower.Contains("vid_054c"))
+                     pnpLower.Contains("sony") && pnpLower.Contains("dualshock"))
             {
                 controller.Type = "DualShock 4";
                 controller.HasHaptics = true;
@@ -139,23 +180,30 @@ namespace AstroHybrid.App.Services
             }
             else if (vid == 0x057E ||
                      nameLower.Contains("switch") || nameLower.Contains("pro controller") ||
-                     pnpLower.Contains("nintendo") || pnpLower.Contains("vid_057e"))
+                     pnpLower.Contains("nintendo"))
             {
                 controller.Type = "Switch Pro";
                 controller.HasHaptics = true;
                 controller.HasMotionSensors = true;
             }
-            else if (vid == 0x045E ||
+            // Microsoft also makes mice and keyboards: only pads, by name or XInput interface.
+            else if (!systemDevice && (
+                     vid == 0x045E && (joystick || pnpLower.Contains("&ig_") || nameLower.Contains("controller") ||
+                                       nameLower.Contains("gamepad")) ||
                      nameLower.Contains("xbox") || nameLower.Contains("xinput") ||
-                     pnpLower.Contains("microsoft") && (pnpLower.Contains("xbox") || pnpLower.Contains("xinput")) ||
-                     pnpLower.Contains("vid_045e"))
+                     pnpLower.Contains("microsoft") && (pnpLower.Contains("xbox") || pnpLower.Contains("xinput"))))
             {
                 controller.Type = "Xbox";
                 controller.HasHaptics = true;
                 controller.HasMotionSensors = false;
+                // Windows calls an Xbox pad on Bluetooth "Bluetooth LE XINPUT compatible input device".
+                if (nameLower.Contains("xinput compatible"))
+                    controller.Name = "Xbox Wireless Controller";
             }
-            else if (vid != 0 || nameLower.Contains("gamepad") || nameLower.Contains("joystick") ||
-                     nameLower.Contains("controller") || pnpLower.Contains("hid"))
+            // Valve's other pads (the first Steam Controller, Steam Deck, Steam Input's virtual pad).
+            else if (vid == 0x28DE || joystick ||
+                     !systemDevice && (nameLower.Contains("gamepad") || nameLower.Contains("joystick") ||
+                                       nameLower.Contains("game controller") || nameLower.Contains("controller")))
             {
                 controller.Type = "Generic";
             }
