@@ -53,6 +53,10 @@ namespace AstroHybrid.App.Models
         // Every real adapter, in the order Windows reports them. Empty when enumeration fails.
         public System.Collections.Generic.List<GpuAdapter> Gpus { get; set; } = new();
 
+        // Windows "Hardware-accelerated GPU scheduling" is switched off (HwSchMode 1). NVIDIA DLSS
+        // Frame Generation does not start without it, and the game then runs at its frame limit alone.
+        public bool GpuSchedulingOff { get; set; } = false;
+
         // Index into Gpus, or -1 for automatic (the best card: discrete, then NVIDIA RTX).
         public int SelectedGpuIndex { get; set; } = -1;
 

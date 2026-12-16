@@ -64,6 +64,8 @@ namespace AstroHybrid.App.Services
             }
             catch { }
 
+            info.GpuSchedulingOff = GpuSchedulingSwitchedOff();
+
             // Detect display settings
             try
             {
@@ -183,6 +185,17 @@ namespace AstroHybrid.App.Services
 
         // Dedicated video memory of the card with this PNP device ID, in MiB, from its display driver key
         // (HardwareInformation.qwMemorySize; Win32_VideoController.AdapterRAM stops at 4 GB). 0 when unknown.
+        // HwSchMode: 2 = on, 1 = off. Missing means Windows' default, which is on for cards that support it.
+        internal static bool GpuSchedulingSwitchedOff()
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers");
+                return key?.GetValue("HwSchMode") is int mode && mode == 1;
+            }
+            catch { return false; }
+        }
+
         private static int VideoMemoryMb(string pnpDeviceId)
         {
             if (string.IsNullOrEmpty(pnpDeviceId)) return 0;
