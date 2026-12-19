@@ -91,6 +91,8 @@
                         <ComboBox ItemsSource="{Binding FilterLabels}" SelectedIndex="{Binding FilterIndex}" Style="{StaticResource ModernComboBoxStyle}" Width="170" Margin="0,0,10,8"/>
                         <ComboBox ItemsSource="{Binding SortLabels}" SelectedIndex="{Binding SortIndex}" Style="{StaticResource ModernComboBoxStyle}" Width="190" Margin="0,0,0,8"/>
                     </WrapPanel>
+                    <CheckBox Content="Show hidden trophies (spoilers)" IsChecked="{Binding ShowHidden}" Style="{StaticResource ModernCheckBoxStyle}" Margin="0,4,0,2"
+                              ToolTip="Show the name, description and icon of every hidden trophy you have not earned yet. Use Reveal on one trophy to see only that one."/>
 
                     <TextBlock Text="{Binding EmptyText}" Visibility="{Binding ShowEmpty, Converter={StaticResource BooleanToVisibilityConverter}}"
                                Style="{StaticResource BodyTextStyle}" TextWrapping="Wrap" Margin="0,12,0,4"/>
@@ -131,6 +133,9 @@
                                                 <TextBlock Text="{Binding Grade}" Foreground="{Binding GradeBrush}" FontWeight="SemiBold"/>
                                             </StackPanel>
                                             <TextBlock Text="{Binding Status}" Style="{StaticResource MutedTextStyle}" HorizontalAlignment="Right" Margin="0,4,0,0"/>
+                                            <Button Content="{Binding RevealLabel}" Command="{Binding ToggleRevealCommand}" ToolTip="{Binding RevealTip}"
+                                                    Style="{StaticResource TextButtonStyle}" HorizontalAlignment="Right" Margin="0,4,0,0"
+                                                    Visibility="{Binding CanReveal, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                                         </StackPanel>
                                     </Grid>
                                 </Border>

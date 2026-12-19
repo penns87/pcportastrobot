@@ -205,6 +205,17 @@ static class TrophyTests
         Check(catalog.Query(TrophyFilter.All, null, TrophySort.Name).Last().Masked, "name order keeps masked trophies last");
         Check(catalog.Query(TrophyFilter.Silver, null, TrophySort.Default).Single().HasProgress, "progress bar data");
         Check(!masked.HasProgress, "a masked trophy shows no progress");
+        catalog.Reveal(false, new[] { 4 });
+        Check(!masked.Masked && masked.Revealed && masked.DisplayName == "Secret Boss" && masked.DisplayDetail == "Beat the secret boss" && !masked.Unlocked,
+            "a revealed hidden trophy shows its name and text and stays locked");
+        Check(masked.StatusText == "Locked, hidden", "a revealed trophy is still marked hidden and locked");
+        Check(catalog.Query(TrophyFilter.All, "boss", TrophySort.Default).Select(r => r.Id).SequenceEqual(new[] { 4 }), "search finds a revealed hidden trophy");
+        Check(!catalog.Rows.First(r => r.Id == 3).Revealed, "an earned trophy is never marked revealed");
+        catalog.Reveal(false, new int[0]);
+        Check(masked.Masked && masked.DisplayName == TrophyRow.HiddenName, "covering a revealed trophy masks it again");
+        catalog.Reveal(true, new int[0]);
+        Check(catalog.Rows.All(r => !r.Masked), "show hidden reveals every locked hidden trophy");
+        catalog.Reveal(false, new int[0]);
     }
 
     static void Locations()

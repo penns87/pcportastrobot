@@ -97,6 +97,7 @@ try {
         'AstroHybrid.App\Services\Trophies\TrophyNotifications.cs',
         'AstroHybrid.App\Services\RumbleSetting.cs',
         'AstroHybrid.App\Models\AppSettings.cs',
+        'AstroHybrid.App\Models\PresentationOptions.cs',
         'AstroHybrid.App\Models\CheatCatalog.cs',
         'AstroHybrid.App\Models\WindowSizeOptions.cs',
         'Tests\TrophyTests.cs'
