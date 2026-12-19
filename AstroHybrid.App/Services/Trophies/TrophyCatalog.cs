@@ -32,8 +32,12 @@ namespace AstroHybrid.App.Services.Trophies
 
         public int Id => Definition.Id;
         public TrophyGrade Grade => Definition.Grade;
-        // A locked hidden trophy shows nothing of itself: not its name, text or icon.
-        public bool Masked => Definition.Hidden && !Unlocked;
+        // The game hides this trophy until it is earned.
+        public bool HiddenLocked => Definition.Hidden && !Unlocked;
+        // The player chose to see this hidden trophy before earning it (Trophies page).
+        public bool Revealed { get; set; }
+        // A locked hidden trophy shows nothing of itself (not its name, text or icon) until the player reveals it.
+        public bool Masked => HiddenLocked && !Revealed;
         public string DisplayName => Masked ? HiddenName :
             Definition.Name.Length > 0 ? Definition.Name : "Trophy " + Definition.Id.ToString(CultureInfo.InvariantCulture);
         public string DisplayDetail => Masked ? HiddenDetail : Definition.Detail;
@@ -45,7 +49,7 @@ namespace AstroHybrid.App.Services.Trophies
             : "";
         public string StatusText => Unlocked
             ? (UnlockedAt.HasValue ? "Unlocked " + UnlockedAt.Value.ToString("g", CultureInfo.CurrentCulture) : "Unlocked")
-            : "Locked";
+            : HiddenLocked ? "Locked, hidden" : "Locked";
     }
 
     public sealed class TrophySummary
@@ -85,6 +89,13 @@ namespace AstroHybrid.App.Services.Trophies
 
         public IReadOnlyList<TrophyRow> Rows { get; }
         public TrophySummary Summary { get; }
+
+        // Shows the locked hidden trophies the player asked to see: every one, or those listed.
+        public void Reveal(bool all, ICollection<int> ids)
+        {
+            foreach (var row in Rows)
+                row.Revealed = row.HiddenLocked && (all || ids.Contains(row.Id));
+        }
 
         public static TrophyCatalog Build(TrophyPackage package, TrophyProgress progress)
         {

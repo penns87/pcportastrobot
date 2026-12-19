@@ -334,6 +334,10 @@ namespace AstroHybrid.App.Models
             TrophyNotificationVolume = TrophyNotificationOptions.NormalizeVolume(TrophyNotificationVolume);
         }
 
+        // Trophies page: show the name, description and icon of hidden trophies not earned yet.
+        [JsonPropertyName("trophyShowHidden")]
+        public bool TrophyShowHidden { get; set; } = false;
+
         // Notification settings only: trophy progress is never part of the launcher's settings.
         public void ResetTrophyNotifications()
         {

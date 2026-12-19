@@ -14,13 +14,19 @@ namespace AstroHybrid.App.ViewModels
 {
     public sealed class TrophyItem
     {
-        public TrophyItem(TrophyRow row, ImageSource? icon)
+        public TrophyItem(TrophyRow row, ImageSource? icon, Action<TrophyItem>? toggleReveal = null)
         {
             Row = row;
             Icon = icon;
+            ToggleRevealCommand = new RelayCommand(() => toggleReveal?.Invoke(this));
         }
 
         public TrophyRow Row { get; }
+        public ICommand ToggleRevealCommand { get; }
+        // Locked hidden trophies get a button to show or cover their name, description and icon.
+        public bool CanReveal => Row.HiddenLocked;
+        public string RevealLabel => Row.Revealed ? "Hide" : "Reveal";
+        public string RevealTip => Row.Revealed ? "Cover this hidden trophy again" : "Show this hidden trophy's name, description and icon (spoiler)";
         public ImageSource? Icon { get; }
         public bool HasIcon => Icon != null;
         public string Name => Row.DisplayName;
@@ -82,6 +88,8 @@ namespace AstroHybrid.App.ViewModels
         private readonly Random _random = new Random();
         private TrophyLoadResult? _result;
         private readonly Dictionary<int, ImageSource?> _icons = new Dictionary<int, ImageSource?>();
+        // Hidden trophies revealed one at a time; kept across refreshes while the launcher is open.
+        private readonly HashSet<int> _revealed = new HashSet<int>();
         private string _search = "";
         private int _filterIndex;
         private int _sortIndex;
@@ -131,6 +139,20 @@ namespace AstroHybrid.App.ViewModels
         public string GoldText => Summary?.GradeText(TrophyGrade.Gold) ?? "-";
         public string SilverText => Summary?.GradeText(TrophyGrade.Silver) ?? "-";
         public string BronzeText => Summary?.GradeText(TrophyGrade.Bronze) ?? "-";
+
+        public bool ShowHidden
+        {
+            get => _main.Settings.TrophyShowHidden;
+            set
+            {
+                if (_main.Settings.TrophyShowHidden == value) return;
+                _main.Settings.TrophyShowHidden = value;
+                if (!value) _revealed.Clear();
+                OnPropertyChanged();
+                _main.OnPropertyChanged(nameof(MainWindowViewModel.Settings));
+                ApplyQuery();
+            }
+        }
 
         public string SearchText
         {
@@ -248,8 +270,9 @@ namespace AstroHybrid.App.ViewModels
         {
             var icons = new Dictionary<int, ImageSource?>();
             if (result.Package == null || result.Catalog == null) return icons;
+            // Hidden trophies' icons too, so revealing one needs no reload; the list shows them only when revealed.
             foreach (var row in result.Catalog.Rows)
-                icons[row.Id] = row.Masked ? null : TrophyBrushes.Decode(result.Package.IconBytes(row.Id), 96);
+                icons[row.Id] = TrophyBrushes.Decode(result.Package.IconBytes(row.Id), 96);
             return icons;
         }
 
@@ -277,11 +300,35 @@ namespace AstroHybrid.App.ViewModels
             var catalog = _result?.Catalog;
             if (catalog != null)
             {
+                catalog.Reveal(ShowHidden, _revealed);
                 foreach (var row in catalog.Query((TrophyFilter)FilterIndex, SearchText, (TrophySort)SortIndex))
-                    Items.Add(new TrophyItem(row, row.Masked ? null : _icons.TryGetValue(row.Id, out var icon) ? icon : null));
+                    Items.Add(new TrophyItem(row, row.Masked ? null : _icons.TryGetValue(row.Id, out var icon) ? icon : null, ToggleReveal));
             }
             OnPropertyChanged(nameof(ShowEmpty));
             OnPropertyChanged(nameof(EmptyText));
+        }
+
+        private void ToggleReveal(TrophyItem item)
+        {
+            int id = item.Row.Id;
+            if (item.Row.Revealed)
+            {
+                _revealed.Remove(id);
+                // With every hidden trophy shown, covering one turns the page option off and keeps the others shown.
+                if (ShowHidden)
+                {
+                    foreach (var row in _result?.Catalog?.Rows ?? Array.Empty<TrophyRow>())
+                        if (row.HiddenLocked && row.Id != id) _revealed.Add(row.Id);
+                    _main.Settings.TrophyShowHidden = false;
+                    OnPropertyChanged(nameof(ShowHidden));
+                    _main.OnPropertyChanged(nameof(MainWindowViewModel.Settings));
+                }
+            }
+            else
+            {
+                _revealed.Add(id);
+            }
+            ApplyQuery();
         }
     }
 }
